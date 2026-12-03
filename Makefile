@@ -104,7 +104,7 @@ definitions-image:
 	printf 'FROM busybox:1.37\nCOPY . /definitions\n' | docker build -t datafocal-definitions:$(DEFS_TAG) -f - $(DEFS)
 
 ## deploy-kind: install the Helm chart as release datafocal, with MinIO, the collector and cAdvisor
-## DaemonSets, the cluster-events collector, the querier and the compactor, on a kind cluster,
+## DaemonSets, the cluster-events pod, the querier and the compactor, on a kind cluster,
 ## creating the cluster if it does not exist, the querier reading the definitions in DEFS.
 KIND_CLUSTER ?= datafocal
 KUBECTL = kubectl --context kind-$(KIND_CLUSTER) -n datafocal

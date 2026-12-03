@@ -83,7 +83,8 @@ collector:
   extraVolumes: []
   extraVolumeMounts: []
 
-# One collector following the API server's Events and container states.
+# One pod writing the API server's Events and container states to stdout, for the node's
+# collector to read. It holds no store credentials.
 clusterEvents:
   enabled: true
   serviceAccount:
@@ -91,17 +92,15 @@ clusterEvents:
     create: true
     # <release>-<component> when empty.
     name: ""
-    # Such as eks.amazonaws.com/role-arn, for a bucket reached by the workload's own identity.
     annotations: {}
-  # collector.json, merged over {"ingest": {"state_dir": ..., "sources": [{"kind": "kube"}]}}.
-  config: {}
   env: {}
   persistence:
     size: 16Mi
     storageClass: ""
+  # Its memory is the informers' cache of the cluster's pods and events.
   resources:
-    requests: {cpu: 20m, memory: 128Mi}
-    limits: {cpu: 500m, memory: 512Mi}
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
   nodeSelector: {}
   tolerations: []
 

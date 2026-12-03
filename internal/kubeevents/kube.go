@@ -1,10 +1,15 @@
-package ingest
+// Package kubeevents writes the cluster's Events and its Pods' container state transitions
+// to stdout as JSON lines, which the node's collector reads as this pod's container log.
+package kubeevents
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,18 +22,107 @@ import (
 
 	"github.com/datafocal/datafocal/internal/identity"
 	"github.com/datafocal/datafocal/internal/segment"
-	"github.com/datafocal/datafocal/internal/tail"
 )
 
-const kindKube = "kube"
+// Writer writes lines until its context ends.
+type Writer interface {
+	Run(ctx context.Context) error
+}
 
-// kube follows the cluster's Events and its Pods' container state transitions as JSON
-// lines, each cursor the latest time a line so far carried.
+type Config struct {
+	Client   kubernetes.Interface // in-cluster config's when nil
+	Out      io.Writer
+	StateDir string // holds the cursor: the latest time a written line carried
+}
+
+// cursorFile is the cursor's file under StateDir, and saveEvery how often it is saved.
+const (
+	cursorFile = "cursor"
+	saveEvery  = 10 * time.Second
+)
+
+type writer struct{ cfg Config }
+
+func New(cfg Config) Writer { return &writer{cfg: cfg} }
+
+// Run saves its cursor every saveEvery and when ctx ends, so a restart repeats at most
+// the lines written since the last save.
+func (w *writer) Run(ctx context.Context) error {
+	since, err := w.cursor()
+	if err != nil {
+		return err
+	}
+	k, err := openKube(ctx, w.cfg.Client, since)
+	if err != nil {
+		return err
+	}
+	ticker := time.NewTicker(saveEvery)
+	defer ticker.Stop()
+	latest, saved := since, since
+	for {
+		select {
+		case l := <-k.lines:
+			if _, err := fmt.Fprintln(w.cfg.Out, l.text); err != nil {
+				return fmt.Errorf("kubeevents: write: %w", err)
+			}
+			latest = maxTime(latest, l.at)
+		case <-ticker.C:
+			if latest.Equal(saved) {
+				continue
+			}
+			if err := w.save(latest); err != nil {
+				return err
+			}
+			saved = latest
+		case <-ctx.Done():
+			return w.save(latest)
+		}
+	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// cursor is the saved cursor, zero when none is.
+func (w *writer) cursor() (time.Time, error) {
+	data, err := os.ReadFile(filepath.Join(w.cfg.StateDir, cursorFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("kubeevents: read cursor: %w", err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("kubeevents: parse cursor: %w", err)
+	}
+	return at, nil
+}
+
+// save replaces the cursor file whole, so a crash mid-save leaves the last one.
+func (w *writer) save(at time.Time) error {
+	if at.IsZero() {
+		return nil
+	}
+	path := filepath.Join(w.cfg.StateDir, cursorFile)
+	if err := os.WriteFile(path+".tmp", []byte(at.Format(time.RFC3339Nano)), 0o600); err != nil {
+		return fmt.Errorf("kubeevents: save cursor: %w", err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return fmt.Errorf("kubeevents: save cursor: %w", err)
+	}
+	return nil
+}
+
+// kube queues the lines its informers' handlers make.
 type kube struct {
-	lines  chan kubeLine
-	pods   cache.Store
-	since  time.Time // the saved cursor; a line no later was collected before a restart
-	latest time.Time
+	lines chan kubeLine
+	pods  cache.Store
+	since time.Time // the saved cursor; a line no later was written before a restart
 }
 
 type kubeLine struct {
@@ -38,18 +132,17 @@ type kubeLine struct {
 
 // openKube starts informers on client, in-cluster config's when nil, and returns once
 // they have synced, so every line after an object's first listing is one it changed.
-func openKube(ctx context.Context, client kubernetes.Interface, from tail.Position) (tail.Follower, error) {
+func openKube(ctx context.Context, client kubernetes.Interface, since time.Time) (*kube, error) {
 	if client == nil {
 		cfg, err := rest.InClusterConfig()
 		if err != nil {
-			return nil, fmt.Errorf("ingest: kube config: %w", err)
+			return nil, fmt.Errorf("kubeevents: kube config: %w", err)
 		}
 		if client, err = kubernetes.NewForConfig(cfg); err != nil {
-			return nil, fmt.Errorf("ingest: kube client: %w", err)
+			return nil, fmt.Errorf("kubeevents: kube client: %w", err)
 		}
 	}
-	since, _ := time.Parse(time.RFC3339Nano, from.Cursor) // zero when none is saved
-	k := &kube{lines: make(chan kubeLine, batchLines), since: since, latest: since}
+	k := &kube{lines: make(chan kubeLine, 1024), since: since}
 	factory := informers.NewSharedInformerFactory(client, 0)
 	pods, events := factory.Core().V1().Pods().Informer(), factory.Core().V1().Events().Informer()
 	k.pods = pods.GetStore()
@@ -65,27 +158,15 @@ func openKube(ctx context.Context, client kubernetes.Interface, from tail.Positi
 		},
 	})
 	if err := errors.Join(podErr, eventErr); err != nil {
-		return nil, fmt.Errorf("ingest: kube handlers: %w", err)
+		return nil, fmt.Errorf("kubeevents: handlers: %w", err)
 	}
 	factory.Start(ctx.Done())
 	for informer, synced := range factory.WaitForCacheSync(ctx.Done()) {
 		if !synced {
-			return nil, fmt.Errorf("ingest: kube %v did not sync: %w", informer, ctx.Err())
+			return nil, fmt.Errorf("kubeevents: %v did not sync: %w", informer, ctx.Err())
 		}
 	}
 	return k, nil
-}
-
-func (k *kube) Next(ctx context.Context) (tail.Line, error) {
-	select {
-	case l := <-k.lines:
-		if l.at.After(k.latest) {
-			k.latest = l.at
-		}
-		return tail.Line{Text: l.text, Position: tail.Position{Cursor: k.latest.Format(time.RFC3339Nano)}}, nil
-	case <-ctx.Done():
-		return tail.Line{}, ctx.Err()
-	}
 }
 
 // send queues a line unless it is no later than the saved cursor.

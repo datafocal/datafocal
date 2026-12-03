@@ -37,7 +37,6 @@ metadata:
   labels: {{- include "datafocal.labels" . | nindent 4 }}
 data:
   collector.json: {{ mustMergeOverwrite (dict "ingest" (dict "state_dir" "/var/lib/datafocal/state")) (deepCopy .Values.collector.config) | toJson | quote }}
-  cluster-events.json: {{ mustMergeOverwrite (dict "ingest" (dict "state_dir" "/var/lib/datafocal/state" "sources" (list (dict "kind" "kube")))) (deepCopy .Values.clusterEvents.config) | toJson | quote }}
   querier.json: {{ .Values.querier.config | toJson | quote }}
   compactor.json: {{ .Values.compactor.config | toJson | quote }}
 {{- $creds := .Values.store.credentials }}

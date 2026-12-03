@@ -90,7 +90,13 @@ func (res resolver) Resolve(path string, r segment.Record) segment.Record {
 		service, _ = lookup(r, "service.name")
 	}
 	if m := containerLog.FindStringSubmatch(filepath.Base(path)); m != nil {
-		r.Columns = append(r.Columns, column(segment.ColPod, m[1]), column(segment.ColNamespace, m[2]), column(segment.ColContainer, m[3]))
+		// A line naming its own service relays another producer's, as an event about a pod
+		// does, so its own pod, namespace and container win over the file's.
+		for _, c := range []segment.Column{column(segment.ColPod, m[1]), column(segment.ColNamespace, m[2]), column(segment.ColContainer, m[3])} {
+			if !named || !has(r, c.Name) {
+				r.Columns = append(r.Columns, c)
+			}
+		}
 		service = cmp.Or(service, PodService(m[1], res.host))
 	} else if m := rootfs.FindStringSubmatch(path); m != nil {
 		r = res.inPod(m[1], r)

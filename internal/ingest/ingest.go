@@ -25,7 +25,6 @@ import (
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/datafocal/datafocal/internal/carry"
 	"github.com/datafocal/datafocal/internal/collector"
@@ -64,15 +63,13 @@ type Config struct {
 	// CarriedFiles is how many files keep carry state, the least recently written dropped,
 	// so a session file idle past that many others loses its carried context; 1024 when zero.
 	CarriedFiles int `json:"carried_files"`
-	// Kube is the client a kube source watches, in-cluster config's when nil.
-	Kube kubernetes.Interface `json:"-"`
 }
 
 // batchLines bounds the lines Run takes from its followers at once to parse in parallel.
 const batchLines = 1024
 
 type Source struct {
-	// Kind is "file" (default), "command" or "kube", the cluster's Events and container states.
+	// Kind is "file" (default) or "command".
 	Kind string `json:"kind"`
 	// Path is a file glob, where /**/ matches any depth of directories, relative to the log
 	// root in a producer file.
@@ -94,9 +91,6 @@ type Source struct {
 const kindCommand = "command"
 
 func (s Source) parse() logformat.Config {
-	if s.Kind == kindKube {
-		return logformat.Config{Format: "json"} // the lines kube writes
-	}
 	s.Parse.Format = cmp.Or(s.Parse.Format, "plain")
 	return s.Parse
 }
@@ -104,11 +98,8 @@ func (s Source) parse() logformat.Config {
 // paths names what src reads now: the files its glob matches, or the command, whose saved
 // positions they key.
 func (s Source) paths() ([]string, error) {
-	switch s.Kind {
-	case kindCommand:
+	if s.Kind == kindCommand {
 		return s.Command[:1], nil
-	case kindKube:
-		return []string{kindKube}, nil
 	}
 	paths, err := glob(s.Path)
 	return slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(s.skip, p) }), err
@@ -173,7 +164,7 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 		return nil, errors.New("ingest: carried files must not be negative")
 	}
 	for _, src := range cfg.Sources {
-		if !slices.Contains([]string{"", "file", kindCommand, kindKube}, src.Kind) || src.Kind == kindCommand && len(src.Command) == 0 {
+		if !slices.Contains([]string{"", "file", kindCommand}, src.Kind) || src.Kind == kindCommand && len(src.Command) == 0 {
 			return nil, fmt.Errorf("ingest: source kind %q needs a known kind, and a command its argv", src.Kind)
 		}
 		if _, err := logformat.New(src.parse()); err != nil {
@@ -309,7 +300,7 @@ type drained struct {
 func (i *ingest) Drain(ctx context.Context) error {
 	var sources []Source
 	for _, src := range i.cfg.Sources {
-		if src.Kind == kindCommand || src.Kind == kindKube {
+		if src.Kind == kindCommand {
 			slog.Default().Info("drain skips a source that is not files", "kind", src.Kind)
 			continue
 		}
@@ -424,8 +415,6 @@ func (i *ingest) openFile(ctx context.Context, watcher tail.Watcher, src Source,
 	switch src.Kind {
 	case kindCommand:
 		f, err = tail.OpenCommand(ctx, src.Command, src.Resume, src.Cursor, i.offsets[path])
-	case kindKube:
-		f, err = openKube(ctx, i.cfg.Kube, i.offsets[path])
 	default:
 		f, err = watcher.Open(path, i.offsets[path])
 	}

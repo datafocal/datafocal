@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/collector"
 	"github.com/datafocal/datafocal/internal/ingest"
+	"github.com/datafocal/datafocal/internal/kubeevents"
 )
 
 func main() {
@@ -24,6 +26,9 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
+	if len(os.Args) > 1 && os.Args[1] == "events" {
+		return events(os.Args[2:])
+	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
 		return fmt.Errorf("load collector config: %w", err)
@@ -60,4 +65,17 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("collector stopped", "reason", context.Cause(ctx))
 	return nil
+}
+
+// events writes the cluster's Events and container states to stdout for the node's
+// collector to read, so this pod never loads the catalog.
+func events(args []string) error {
+	flags := flag.NewFlagSet("events", flag.ContinueOnError)
+	stateDir := flags.String("state-dir", "/var/lib/datafocal/state", "where the cursor is saved")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return kubeevents.New(kubeevents.Config{Out: os.Stdout, StateDir: *stateDir}).Run(ctx)
 }
