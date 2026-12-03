@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -30,104 +28,38 @@ type Writer interface {
 }
 
 type Config struct {
-	Client   kubernetes.Interface // in-cluster config's when nil
-	Out      io.Writer
-	StateDir string // holds the cursor: the latest time a written line carried
+	Client kubernetes.Interface // in-cluster config's when nil
+	Out    io.Writer
 }
-
-// cursorFile is the cursor's file under StateDir, and saveEvery how often it is saved.
-const (
-	cursorFile = "cursor"
-	saveEvery  = 10 * time.Second
-)
 
 type writer struct{ cfg Config }
 
 func New(cfg Config) Writer { return &writer{cfg: cfg} }
 
-// Run saves its cursor every saveEvery and when ctx ends, so a restart repeats at most
-// the lines written since the last save.
+// Run writes only what changes after it starts, so a restart repeats nothing the listing
+// replays and drops what changed while it was down.
 func (w *writer) Run(ctx context.Context) error {
-	since, err := w.cursor()
+	k, err := openKube(ctx, w.cfg.Client, time.Now())
 	if err != nil {
 		return err
 	}
-	k, err := openKube(ctx, w.cfg.Client, since)
-	if err != nil {
-		return err
-	}
-	ticker := time.NewTicker(saveEvery)
-	defer ticker.Stop()
-	latest, saved := since, since
 	for {
 		select {
 		case l := <-k.lines:
-			if _, err := fmt.Fprintln(w.cfg.Out, l.text); err != nil {
+			if _, err := fmt.Fprintln(w.cfg.Out, l); err != nil {
 				return fmt.Errorf("kubeevents: write: %w", err)
 			}
-			latest = maxTime(latest, l.at)
-		case <-ticker.C:
-			if latest.Equal(saved) {
-				continue
-			}
-			if err := w.save(latest); err != nil {
-				return err
-			}
-			saved = latest
 		case <-ctx.Done():
-			return w.save(latest)
+			return nil
 		}
 	}
 }
 
-func maxTime(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
-
-// cursor is the saved cursor, zero when none is.
-func (w *writer) cursor() (time.Time, error) {
-	data, err := os.ReadFile(filepath.Join(w.cfg.StateDir, cursorFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, nil
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("kubeevents: read cursor: %w", err)
-	}
-	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("kubeevents: parse cursor: %w", err)
-	}
-	return at, nil
-}
-
-// save replaces the cursor file whole, so a crash mid-save leaves the last one.
-func (w *writer) save(at time.Time) error {
-	if at.IsZero() {
-		return nil
-	}
-	path := filepath.Join(w.cfg.StateDir, cursorFile)
-	if err := os.WriteFile(path+".tmp", []byte(at.Format(time.RFC3339Nano)), 0o600); err != nil {
-		return fmt.Errorf("kubeevents: save cursor: %w", err)
-	}
-	if err := os.Rename(path+".tmp", path); err != nil {
-		return fmt.Errorf("kubeevents: save cursor: %w", err)
-	}
-	return nil
-}
-
 // kube queues the lines its informers' handlers make.
 type kube struct {
-	lines chan kubeLine
+	lines chan string
 	pods  cache.Store
-	since time.Time // the saved cursor; a line no later was written before a restart
-}
-
-type kubeLine struct {
-	at   time.Time
-	text string
+	since time.Time // when the writer started; a line no later is not written
 }
 
 // openKube starts informers on client, in-cluster config's when nil, and returns once
@@ -142,7 +74,7 @@ func openKube(ctx context.Context, client kubernetes.Interface, since time.Time)
 			return nil, fmt.Errorf("kubeevents: kube client: %w", err)
 		}
 	}
-	k := &kube{lines: make(chan kubeLine, 1024), since: since}
+	k := &kube{lines: make(chan string, 1024), since: since}
 	factory := informers.NewSharedInformerFactory(client, 0)
 	pods, events := factory.Core().V1().Pods().Informer(), factory.Core().V1().Events().Informer()
 	k.pods = pods.GetStore()
@@ -169,7 +101,7 @@ func openKube(ctx context.Context, client kubernetes.Interface, since time.Time)
 	return k, nil
 }
 
-// send queues a line unless it is no later than the saved cursor.
+// send queues a line unless it is no later than the writer started.
 func (k *kube) send(ctx context.Context, at time.Time, columns map[string]any) {
 	if !at.After(k.since) {
 		return
@@ -177,7 +109,7 @@ func (k *kube) send(ctx context.Context, at time.Time, columns map[string]any) {
 	columns["time"] = at.Format(time.RFC3339Nano)
 	text, _ := json.Marshal(columns) // strings, numbers and times only
 	select {
-	case k.lines <- kubeLine{at: at, text: string(text)}:
+	case k.lines <- string(text):
 	case <-ctx.Done():
 	}
 }

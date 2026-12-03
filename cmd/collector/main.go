@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -27,7 +26,7 @@ func main() {
 
 func run(logger *slog.Logger) error {
 	if len(os.Args) > 1 && os.Args[1] == "events" {
-		return events(os.Args[2:])
+		return events()
 	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
@@ -69,13 +68,8 @@ func run(logger *slog.Logger) error {
 
 // events writes the cluster's Events and container states to stdout for the node's
 // collector to read, so this pod never loads the catalog.
-func events(args []string) error {
-	flags := flag.NewFlagSet("events", flag.ContinueOnError)
-	stateDir := flags.String("state-dir", "/var/lib/datafocal/state", "where the cursor is saved")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
+func events() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return kubeevents.New(kubeevents.Config{Out: os.Stdout, StateDir: *stateDir}).Run(ctx)
+	return kubeevents.New(kubeevents.Config{Out: os.Stdout}).Run(ctx)
 }

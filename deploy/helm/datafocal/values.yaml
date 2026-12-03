@@ -94,9 +94,6 @@ clusterEvents:
     name: ""
     annotations: {}
   env: {}
-  persistence:
-    size: 16Mi
-    storageClass: ""
   # Its memory is the informers' cache of the cluster's pods and events.
   resources:
     requests: {cpu: 20m, memory: 64Mi}
