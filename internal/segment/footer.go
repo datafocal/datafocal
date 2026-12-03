@@ -19,8 +19,8 @@ import (
 // anything on top.
 type Footer struct {
 	grams Grams
-	// size is the bytes the decoded footer holds, its distinct-count sketches as held and
-	// the rest as encoded, which the cache budgets.
+	// size is the bytes the decoded footer holds (sketches, maps, zone maps as held; the
+	// rest as encoded), which the cache budgets.
 	size int64
 
 	// RowGroups is the number of row groups in the segment body, at least one.

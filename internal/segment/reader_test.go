@@ -1,10 +1,13 @@
 package segment
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
+	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +33,11 @@ func TestFooterCacheByteBudget(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := zstdDecoder.DecodeAll(obj[int64(len(obj))-region:len(obj)-trailerLen], nil)
 	require.NoError(t, err)
-	assert.Equal(t, heldSize(t, raw, footer), footer.size)
+	// heldSize marshals sketches to price them, and DDSketch's encode mutates its store;
+	// price a copy so the footer we compare to cache hits stays pristine.
+	priced, err := decodeFooter(append([]byte(nil), raw...))
+	require.NoError(t, err)
+	assert.Equal(t, heldSize(t, raw, priced), footer.size)
 	sealed.PatternProfile.Name = strings.Repeat("x", int(footer.size)*4)
 	large, err := sealed.Encode()
 	require.NoError(t, err)
@@ -61,18 +68,26 @@ func TestFooterCacheByteBudget(t *testing.T) {
 	assert.Equal(t, cache.budget, cache.bytes.Load())
 }
 
-// heldSize is what decoding raw into f holds: raw, with each distinct-count section swapped
-// for the bytes its sketches hold.
+// heldSize is what decoding raw into f holds: raw, with sketches and maps swapped for the
+// bytes they hold decoded.
 func heldSize(t *testing.T, raw []byte, f Footer) int64 {
 	t.Helper()
 	size := int64(len(raw))
-	for _, v := range append([]Footer{f}, slices.Collect(maps.Values(f.services))...) {
-		size -= 4 // the section's entry count
-		for column, sketch := range v.DistinctCounts {
-			encoded, err := sketch.MarshalBinary()
-			require.NoError(t, err)
-			size += sketch.Size() - int64(4+len(column)+4+len(encoded))
+	size += zoneMapsDelta(t, f.ZoneMaps)
+	for i, zm := range f.RowGroupZoneMaps {
+		if f.RowGroups == 1 && i == 0 {
+			// Shared with the segment zone maps: encoded once more, held once.
+			var buf bytes.Buffer
+			putZoneMaps(&buf, zm)
+			size -= int64(buf.Len())
+			continue
 		}
+		size += zoneMapsDelta(t, zm)
+	}
+	for _, v := range append([]Footer{f}, slices.Collect(maps.Values(f.services))...) {
+		size += sketchMapDelta(t, v.DistinctCounts)
+		size += sketchMapDelta(t, v.Distributions)
+		size += valueCountsDelta(v.valueCounts)
 		for name, stats := range v.fields {
 			if v.DistinctCounts[name] != nil {
 				continue // shared with the view's distinct counts, encoded as none
@@ -82,7 +97,97 @@ func heldSize(t *testing.T, raw []byte, f Footer) int64 {
 			size += stats.Distinct.Size() - int64(len(encoded))
 		}
 	}
+	for _, v := range f.services {
+		size += valuePairsDelta(v.valuePairs)
+	}
 	return size
+}
+
+func zoneMapsDelta(t *testing.T, zms ZoneMaps) int64 {
+	t.Helper()
+	var buf bytes.Buffer
+	putZoneMaps(&buf, zms)
+	return zoneMapsBytes(zms) - int64(buf.Len())
+}
+
+type sizedSketch interface {
+	MarshalBinary() ([]byte, error)
+	Size() int64
+}
+
+func sketchMapDelta[S sizedSketch](t *testing.T, m map[string]S) int64 {
+	t.Helper()
+	var enc int64 = 4
+	var held int64
+	for column, s := range m {
+		b, err := s.MarshalBinary()
+		require.NoError(t, err)
+		enc += int64(4 + len(column) + 4 + len(b))
+		held += s.Size()
+	}
+	return held - enc
+}
+
+func valueCountsDelta(counts map[string]map[string]uint64) int64 {
+	var buf bytes.Buffer
+	putValueCounts(&buf, counts)
+	var held int64
+	for c, m := range counts {
+		held += stringMapBytes(c)
+		for v := range m {
+			held += stringCountBytes(v)
+		}
+	}
+	return held - int64(buf.Len())
+}
+
+func valuePairsDelta(pairs map[ValuePair]uint64) int64 {
+	var buf bytes.Buffer
+	putValuePairs(&buf, pairs)
+	var held int64
+	for k := range pairs {
+		held += valuePairBytes(k)
+	}
+	return held - int64(buf.Len())
+}
+
+// TestFooterSizeTracksDecodeAlloc: size stays within 3× of the bytes decoding a
+// realistic multi-service footer allocates, so the cache budget tracks the heap.
+func TestFooterSizeTracksDecodeAlloc(t *testing.T) {
+	ts := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	b := NewBuilder(BuilderConfig{Tenant: "acme", CreatedAt: ts})
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range 30_000 {
+		attrs := map[string]string{ColService: fmt.Sprint("svc-", i%30), ColTraceID: fmt.Sprintf("%032x", rng.Uint64())}
+		for c := range 20 {
+			attrs[fmt.Sprint("col_", c)] = fmt.Sprint("v", rng.IntN(c+2))
+		}
+		r := LogRecord(ts.Add(time.Duration(i)*time.Millisecond), "info", fmt.Sprintf("request %x served", rng.Uint64()), attrs)
+		require.NoError(t, b.Append(r, ParsedPattern{}))
+	}
+	obj, err := b.Seal().Encode()
+	require.NoError(t, err)
+	region, err := footerRegionLen(obj, int64(len(obj)))
+	require.NoError(t, err)
+	raw, err := zstdDecoder.DecodeAll(obj[int64(len(obj))-region:len(obj)-trailerLen], nil)
+	require.NoError(t, err)
+
+	var ms runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	before := ms.TotalAlloc
+	footer, err := decodeFooter(append([]byte(nil), raw...))
+	require.NoError(t, err)
+	runtime.ReadMemStats(&ms)
+	alloc := int64(ms.TotalAlloc - before)
+	require.Greater(t, footer.size, int64(0))
+	require.Greater(t, alloc, int64(0))
+	assert.Less(t, footer.size, 3*alloc, "size %d vs alloc %d", footer.size, alloc)
+	assert.Less(t, alloc, 3*footer.size, "alloc %d vs size %d", alloc, footer.size)
+	priced, err := decodeFooter(append([]byte(nil), raw...))
+	require.NoError(t, err)
+	assert.Equal(t, heldSize(t, raw, priced), footer.size)
+	runtime.KeepAlive(footer)
 }
 
 func TestFooterCacheConcurrentByteAccounting(t *testing.T) {

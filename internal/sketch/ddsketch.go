@@ -74,6 +74,28 @@ func (d *DDSketch) UnmarshalBinary(data []byte) error {
 	return nil
 }
 
+// Size is the bytes d's stores hold, for budgeting a cache of decoded footers.
+func (d *DDSketch) Size() int64 {
+	if d == nil || d.inner == nil {
+		return 0
+	}
+	return storeBytes(d.inner.GetPositiveValueStore()) + storeBytes(d.inner.GetNegativeValueStore())
+}
+
+// storeBytes upper-bounds a store as an 8-byte slot per index in its span: DefaultProvider
+// pages are sparse, so a gapped span overcounts, which keeps the footer cache under budget.
+func storeBytes(s store.Store) int64 {
+	if s == nil || s.IsEmpty() {
+		return 0
+	}
+	min, errMin := s.MinIndex()
+	max, errMax := s.MaxIndex()
+	if errMin != nil || errMax != nil || max < min {
+		return 0
+	}
+	return int64(max-min+1) * 8
+}
+
 var (
 	_ encoding.BinaryMarshaler   = (*DDSketch)(nil)
 	_ encoding.BinaryUnmarshaler = (*DDSketch)(nil)

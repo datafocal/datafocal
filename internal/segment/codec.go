@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -1379,18 +1380,31 @@ func putValuePairs(buf *bytes.Buffer, pairs map[ValuePair]uint64) {
 	}
 }
 
-// readValuePairs reads what putValuePairs wrote, nil for none as valuePairs builds.
-func readValuePairs(r *cursor) map[ValuePair]uint64 {
+// readValuePairs reads what putValuePairs wrote, nil for none as valuePairs builds, and
+// moves size from the section's encoded bytes to the bytes the map holds decoded.
+func readValuePairs(r *cursor, size *int64) map[ValuePair]uint64 {
+	start := r.off
 	n := r.count()
 	if n == 0 {
+		*size -= int64(r.off - start)
 		return nil
 	}
 	pairs := make(map[ValuePair]uint64, n)
+	var held int64
 	for ; n > 0; n-- {
 		k := ValuePair{Columns: [2]string{r.str(), r.str()}, Values: [2]string{r.str(), r.str()}}
 		pairs[k] = r.u64()
+		held += valuePairBytes(k)
 	}
+	*size -= int64(r.off - start)
+	*size += held
 	return pairs
+}
+
+// valuePairBytes is one map entry: the key's string headers and bytes, the count, and a
+// share of the map's buckets.
+func valuePairBytes(k ValuePair) int64 {
+	return int64(unsafe.Sizeof(k)+8) + int64(len(k.Columns[0])+len(k.Columns[1])+len(k.Values[0])+len(k.Values[1])) + mapEntryBytes
 }
 
 // putValueCounts writes each counted column's counts, sorted by value.
@@ -1406,16 +1420,36 @@ func putValueCounts(buf *bytes.Buffer, counts map[string]map[string]uint64) {
 	}
 }
 
-func readValueCounts(r *cursor) map[string]map[string]uint64 {
+// readValueCounts reads what putValueCounts wrote and moves size from the section's
+// encoded bytes to the bytes the maps hold decoded.
+func readValueCounts(r *cursor, size *int64) map[string]map[string]uint64 {
+	start := r.off
 	counts := map[string]map[string]uint64{}
+	var held int64
 	for n := r.count(); n > 0; n-- {
 		c := r.str()
+		held += stringMapBytes(c)
 		counts[c] = map[string]uint64{}
 		for m := r.count(); m > 0; m-- {
-			counts[c][r.str()] = r.u64()
+			v := r.str()
+			counts[c][v] = r.u64()
+			held += stringCountBytes(v)
 		}
 	}
+	*size -= int64(r.off - start)
+	*size += held
 	return counts
+}
+
+// mapEntryBytes is the map machinery one entry claims beyond its key and value.
+const mapEntryBytes = 32
+
+func stringMapBytes(s string) int64 {
+	return int64(unsafe.Sizeof(s)) + int64(len(s)) + mapEntryBytes
+}
+
+func stringCountBytes(s string) int64 {
+	return int64(unsafe.Sizeof(s)+8) + int64(len(s)) + mapEntryBytes
 }
 
 // readFilterRanges reads what putFilterRanges wrote.
@@ -1455,15 +1489,17 @@ func decodeFooter(b []byte) (Footer, error) {
 	}
 
 	var err error
-	if f.ZoneMaps, err = readZoneMaps(r); err != nil {
+	if f.ZoneMaps, err = readZoneMaps(r, &f.size); err != nil {
 		return Footer{}, err
 	}
 	for n := r.count(); n > 0; n-- {
-		zm, err := readZoneMaps(r)
+		zm, err := readZoneMaps(r, &f.size)
 		if err != nil {
 			return Footer{}, err
 		}
 		if f.RowGroups == 1 { // a lone row group's zone maps are the segment's, so share them
+			// The shared maps were already billed above; drop this copy's held bytes.
+			f.size -= zoneMapsBytes(zm)
 			zm = f.ZoneMaps
 		}
 		f.RowGroupZoneMaps = append(f.RowGroupZoneMaps, zm)
@@ -1491,10 +1527,10 @@ func decodeFooter(b []byte) (Footer, error) {
 	if err := decodeDistinctCounts(r, f.DistinctCounts, &f.size); err != nil {
 		return Footer{}, err
 	}
-	if err := decodeSketchMap(r, f.Distributions, func() *sketch.DDSketch { return &sketch.DDSketch{} }); err != nil {
+	if err := decodeDistributions(r, f.Distributions, &f.size); err != nil {
 		return Footer{}, err
 	}
-	f.valueCounts = readValueCounts(r)
+	f.valueCounts = readValueCounts(r, &f.size)
 
 	readOffsets(r, f.Offsets)
 
@@ -1522,11 +1558,11 @@ func readServiceViews(r *cursor, tmpls []string, withFields bool, size *int64) (
 		if err := decodeDistinctCounts(r, v.DistinctCounts, size); err != nil {
 			return nil, nil, err
 		}
-		if err := decodeSketchMap(r, v.Distributions, func() *sketch.DDSketch { return &sketch.DDSketch{} }); err != nil {
+		if err := decodeDistributions(r, v.Distributions, size); err != nil {
 			return nil, nil, err
 		}
-		v.valueCounts = readValueCounts(r)
-		v.valuePairs = readValuePairs(r)
+		v.valueCounts = readValueCounts(r, size)
+		v.valuePairs = readValuePairs(r, size)
 		if withFields {
 			fields, err := readFieldStats(r, v.DistinctCounts, size)
 			if err != nil {
@@ -1554,8 +1590,10 @@ func putZoneMaps(buf *bytes.Buffer, zms ZoneMaps) {
 	}
 }
 
-func readZoneMaps(r *cursor) (ZoneMaps, error) {
+func readZoneMaps(r *cursor, size *int64) (ZoneMaps, error) {
+	start := r.off
 	zms := make(ZoneMaps)
+	var held int64
 	for n := r.count(); n > 0; n-- {
 		col := r.str()
 		typ := value.Type(r.byte())
@@ -1567,9 +1605,25 @@ func readZoneMaps(r *cursor) (ZoneMaps, error) {
 		if err != nil {
 			return nil, fmt.Errorf("segment: decode zone map %q max: %w", col, err)
 		}
-		zms[col] = ZoneMap{Type: typ, Min: min, Max: max, PresentRows: int(r.u32())}
+		zm := ZoneMap{Type: typ, Min: min, Max: max, PresentRows: int(r.u32())}
+		zms[col] = zm
+		held += zoneMapBytes(col, zm)
 	}
+	*size -= int64(r.off - start)
+	*size += held
 	return zms, nil
+}
+
+func zoneMapBytes(col string, zm ZoneMap) int64 {
+	return int64(unsafe.Sizeof(zm)) + stringMapBytes(col) + int64(len(zm.Min.String)+len(zm.Max.String)+cap(zm.Min.Bytes)+cap(zm.Max.Bytes))
+}
+
+func zoneMapsBytes(zms ZoneMaps) int64 {
+	var n int64
+	for col, zm := range zms {
+		n += zoneMapBytes(col, zm)
+	}
+	return n
 }
 
 // validateFooter rejects a corrupt footer at decode, so every Footer a Reader returns
@@ -1601,6 +1655,20 @@ func decodeDistinctCounts(r *cursor, dst map[string]*sketch.HLL, size *int64) er
 	*size -= int64(r.off - start)
 	for _, h := range dst {
 		*size += h.Size()
+	}
+	return nil
+}
+
+// decodeDistributions reads a distribution sketch section into dst and moves size from
+// the section's encoded bytes to the bytes its sketches hold decoded.
+func decodeDistributions(r *cursor, dst map[string]*sketch.DDSketch, size *int64) error {
+	start := r.off
+	if err := decodeSketchMap(r, dst, func() *sketch.DDSketch { return &sketch.DDSketch{} }); err != nil {
+		return err
+	}
+	*size -= int64(r.off - start)
+	for _, d := range dst {
+		*size += d.Size()
 	}
 	return nil
 }
