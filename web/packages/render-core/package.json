@@ -6,6 +6,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "flatbush": "4.7.0"
+    "flatbush": "4.9.0"
   }
 }
