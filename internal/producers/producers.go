@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"sync"
 	"sync/atomic"
 )
 
@@ -33,9 +34,17 @@ func Cached[T any](load func() (T, error)) func() (T, error) {
 		added int64
 		v     T
 	}
-	var last atomic.Pointer[loaded]
+	var (
+		last atomic.Pointer[loaded]
+		mu   sync.Mutex // one load at a time, as load may rewrite what an earlier one returned
+	)
 	return func() (T, error) {
 		n := added.Load()
+		if l := last.Load(); l != nil && l.added == n {
+			return l.v, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
 		if l := last.Load(); l != nil && l.added == n {
 			return l.v, nil
 		}
