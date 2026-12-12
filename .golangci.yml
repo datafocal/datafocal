@@ -111,6 +111,8 @@ linters:
             - github.com/klauspost/compress/zstd
             # Filesystem notifications that wake followers (internal/tail)
             - github.com/fsnotify/fsnotify
+            # Windows file identity and sharing (internal/tail) and Windows services (internal/service)
+            - golang.org/x/sys/windows
             # S3-compatible object store client (internal/storage)
             - github.com/minio/minio-go/v7
             # JSON log-line parsing on the ingest hot path (internal/logformat)
@@ -147,6 +149,7 @@ linters:
             - golang.org/x/sync/singleflight
             - github.com/klauspost/compress/zstd
             - github.com/fsnotify/fsnotify
+            - golang.org/x/sys/windows
             - github.com/minio/minio-go/v7
             - github.com/valyala/fastjson
             - k8s.io/api

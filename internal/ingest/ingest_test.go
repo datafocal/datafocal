@@ -11,11 +11,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -229,6 +229,9 @@ func TestRunDiscoversContainerLogs(t *testing.T) {
 }
 
 func TestRunReadsTheJournalInsteadOfTheSyslogFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no journal on Windows")
+	}
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
 	for _, name := range []string{"auth.log", "app.log", "syslog"} {
@@ -272,6 +275,9 @@ func TestRunReadsTheJournalInsteadOfTheSyslogFiles(t *testing.T) {
 // A journal source resumes after the last entry collected, whether Run was stopped or its
 // journalctl killed, so each run reads every entry new to it exactly once.
 func TestJournalResumesAfterAStopAndAKill(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no journal on Windows")
+	}
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
 	fixture, err := filepath.Abs("../logformat/testdata/journal.jsonl")
@@ -321,7 +327,9 @@ exec /bin/sleep 60
 			pid, err := os.ReadFile(filepath.Join(root, "pid"))
 			require.NoError(t, err)
 			n, err := strconv.Atoi(strings.TrimSpace(string(pid)))
-			require.NoError(t, errors.Join(err, syscall.Kill(n, syscall.SIGKILL)))
+			require.NoError(t, err)
+			journal, err := os.FindProcess(n)
+			require.NoError(t, errors.Join(err, journal.Kill()))
 			assert.ErrorContains(t, <-done, "journalctl exited")
 		} else {
 			cancel()
@@ -390,6 +398,27 @@ func TestGlobMatchesAnyDepth(t *testing.T) {
 	paths, err := glob(filepath.Join(root, "**", "*.log"))
 	require.NoError(t, err)
 	assert.Equal(t, []string{filepath.Join(root, "a.log"), filepath.Join(root, "nginx/access.log"), filepath.Join(root, "nginx/old/error.log")}, paths)
+}
+
+func TestSessionsFindEveryUsersAgentSessions(t *testing.T) {
+	root := t.TempDir()
+	want := []string{"ana/.claude/projects/-workspace/s.jsonl", "ana/.claude/projects/-workspace/s/subagents/a.jsonl",
+		"bo/.codex/sessions/2026/12/11/rollout.jsonl", "bo/.copilot/session-state/s/events.jsonl", "bo/.copilot/session-state/old.jsonl"}
+	for _, name := range append([]string{"ana/.claude/settings.json", "bo/.copilot/session-state/s/plan.md"}, want...) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), nil, 0o644))
+	}
+	var got []string
+	for _, src := range sessions([]string{filepath.Join(root, "*")}) {
+		paths, err := src.paths()
+		require.NoError(t, err)
+		for _, path := range paths {
+			rel, err := filepath.Rel(root, path)
+			require.NoError(t, err)
+			got = append(got, filepath.ToSlash(rel))
+		}
+	}
+	assert.ElementsMatch(t, want, got)
 }
 
 // Run resumes a.log at its saved offset, is woken by a later append, and saves where every file got to at shutdown.

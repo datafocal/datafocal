@@ -1,6 +1,6 @@
 name: pr
 
-# Every check a PR into main must pass, as two parallel jobs that always run, so the
+# Every check a PR into main must pass, as parallel jobs that always run, so the
 # required checks never depend on which paths a PR touches. The costlier runs (-race,
 # the bench smoke, the images) are main.yml's, after the merge.
 on:
@@ -43,6 +43,13 @@ jobs:
         run: make vet
       - name: build
         run: make build
+      - name: build for macOS and Windows as well as Linux
+        run: |
+          for goos in linux darwin windows; do
+            for goarch in amd64 arm64; do
+              CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build ./cmd/...
+            done
+          done
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.12.2
@@ -80,6 +87,26 @@ jobs:
         run: |
           make rcabench
           git diff --exit-code -- internal/rcabench/testdata
+
+  # The packages that differ by OS pass their tests on macOS and Windows too.
+  hosts:
+    if: github.event.action != 'closed'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # The tests read their testdata byte for byte, which Windows's checkout would give CRLFs.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache: true
+      - name: test tail and ingest
+        run: go test ./internal/tail ./internal/ingest
 
   # The @playwright/test version in web/package.json, which names the web job's image, so a
   # Dependabot bump of Playwright moves the browsers with it: Dependabot reads only uses:,

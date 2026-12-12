@@ -13,6 +13,7 @@ import (
 	"github.com/datafocal/datafocal/internal/collector"
 	"github.com/datafocal/datafocal/internal/ingest"
 	"github.com/datafocal/datafocal/internal/kubeevents"
+	"github.com/datafocal/datafocal/internal/service"
 )
 
 func main() {
@@ -56,14 +57,14 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create ingest: %w", err)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	logger.Info("collector following sources", "sources", len(cfg.Ingest.Sources), "root", cfg.Root)
-	if err := in.Run(ctx); err != nil {
-		return err
-	}
-	logger.Info("collector stopped", "reason", context.Cause(ctx))
-	return nil
+	return service.Run(func(ctx context.Context) error {
+		if err := in.Run(ctx); err != nil {
+			return err
+		}
+		logger.Info("collector stopped", "reason", context.Cause(ctx))
+		return nil
+	})
 }
 
 // events writes the cluster's Events and container states to stdout for the node's

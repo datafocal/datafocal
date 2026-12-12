@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +16,9 @@ import (
 	"github.com/datafocal/datafocal/internal/value"
 )
 
-// LogRoot is where a plain file's directory names its service.
-const LogRoot = "/var/log"
+// LogRoots are where a plain file's directory names its service: none on Windows, whose
+// services log to the Event Log.
+var LogRoots = map[string][]string{"linux": {"/var/log"}, "darwin": {"/var/log", "/Library/Logs"}}[runtime.GOOS]
 
 // containerID names the container a record is about, in OpenTelemetry's spelling: its id,
 // or where the runtime gives none, its name or cgroup path, as cAdvisor's samples do.
@@ -284,8 +286,9 @@ func lookup(r segment.Record, name string) (string, bool) {
 // fileService uses a log directory or file name, walking past instance directories
 // when the file name is an id.
 func fileService(path string) string {
-	if rel, err := filepath.Rel(LogRoot, path); err == nil && !strings.HasPrefix(rel, "..") {
-		if dir, _, ok := strings.Cut(rel, string(filepath.Separator)); ok {
+	for _, root := range LogRoots {
+		rel, err := filepath.Rel(root, path)
+		if dir, _, ok := strings.Cut(rel, string(filepath.Separator)); err == nil && ok && dir != ".." {
 			return dir
 		}
 	}

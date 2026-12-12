@@ -47,7 +47,7 @@ type Ingest interface {
 }
 
 type Config struct {
-	Sources  []Source `json:"sources"`   // discovered under /var/log when empty
+	Sources  []Source `json:"sources"`   // discovered under the log roots and users' homes when empty
 	StateDir string   `json:"state_dir"` // where offsets are saved
 	Host     string   `json:"host"`      // each record's host; default the hostname
 	// RedactKey is the HMAC key for every source's Redact columns, so a stored hash can't be
@@ -152,7 +152,7 @@ type parsed struct {
 // New loads each source's saved offset; Run opens the sources there.
 func New(cfg Config, c collector.Collector) (Ingest, error) {
 	if len(cfg.Sources) == 0 {
-		cfg.Sources = discover(identity.LogRoot)
+		cfg.Sources = discoverHost()
 	}
 	if cfg.StateDir == "" {
 		return nil, errors.New("ingest: state dir is required")
@@ -182,6 +182,15 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 		redacted: map[string][]string{}, dated: map[string]time.Time{}, state: storage.NewFS(cfg.StateDir), offsets: offsets, pending: map[string][]tail.Position{}}, nil
 }
 
+// discoverHost is the sources under each log root and every user's AI agent sessions.
+func discoverHost() []Source {
+	var sources []Source
+	for _, root := range identity.LogRoots {
+		sources = append(sources, discover(root)...)
+	}
+	return append(sources, sessions(homes)...)
+}
+
 // discover takes each producer source whose program is on PATH, but on a Kubernetes node
 // only commands and every container's log, leaving out what a taken source replaces.
 func discover(root string) []Source {
@@ -195,6 +204,26 @@ func discover(root string) []Source {
 	for i := range sources {
 		sources[i].skip = replaced
 		slog.Default().Info("discovered source", "kind", cmp.Or(sources[i].Kind, "file"), "path", sources[i].Path, "command", sources[i].Command, "replaced", replaced)
+	}
+	return sources
+}
+
+// homes are where every user's home directory is.
+var homes = map[string][]string{"linux": {"/home/*", "/root"}, "darwin": {"/Users/*"}, "windows": {`C:\Users\*`}}[runtime.GOOS]
+
+// sessionFiles are, under a home, the session files of Claude Code, Codex and Copilot CLI,
+// whose older sessions are one file each.
+var sessionFiles = []string{".claude/projects/**/*.jsonl", ".codex/sessions/**/*.jsonl", ".copilot/session-state/*/events.jsonl", ".copilot/session-state/*.jsonl"}
+
+// sessions are the AI agents' session files under each of homes.
+func sessions(homes []string) []Source {
+	var sources []Source
+	for _, home := range homes {
+		for _, file := range sessionFiles {
+			src := Source{Path: filepath.Join(home, filepath.FromSlash(file)), Parse: logformat.Config{Format: "json"}}
+			slog.Default().Info("discovered source", "kind", "file", "path", src.Path)
+			sources = append(sources, src)
+		}
 	}
 	return sources
 }
@@ -445,16 +474,19 @@ func glob(pattern string) ([]string, error) {
 	if _, err := filepath.Match(name, ""); err != nil {
 		return nil, err
 	}
+	roots, err := filepath.Glob(root) // such as every user's home
 	var paths []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error { // the callback returns no error
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if ok, _ := filepath.Match(name, d.Name()); ok { // name was checked above
+				paths = append(paths, path)
+			}
 			return nil
-		}
-		if ok, _ := filepath.Match(name, d.Name()); ok { // name was checked above
-			paths = append(paths, path)
-		}
-		return nil
-	})
+		})
+	}
 	return paths, err
 }
 

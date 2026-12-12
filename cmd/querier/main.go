@@ -21,12 +21,10 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
-	"os/signal"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/datafocal/datafocal/internal/api"
@@ -34,6 +32,7 @@ import (
 	"github.com/datafocal/datafocal/internal/querier"
 	"github.com/datafocal/datafocal/internal/query"
 	"github.com/datafocal/datafocal/internal/query/plan"
+	"github.com/datafocal/datafocal/internal/service"
 	"github.com/datafocal/datafocal/internal/summary"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -47,16 +46,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := run(cfg); err != nil {
+	if err := service.Run(func(ctx context.Context) error { return run(ctx, cfg) }); err != nil {
 		slog.Default().Error("run querier", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg QuerierConfig) error {
+func run(ctx context.Context, cfg QuerierConfig) error {
 	var refreshing sync.WaitGroup
 	defer refreshing.Wait()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(ctx) // so a failed start stops the refreshes it waits for
 	defer cancel()
 
 	if limit := cfg.runtimeMemoryLimit(); limit > 0 {

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -245,6 +246,9 @@ func testResumes(t *testing.T, linked, suspended bool) {
 }
 
 func TestCommandResumesAfterItsCursorAndReportsAnExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no journal on Windows")
+	}
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "journalctl"), []byte("#!/bin/sh\necho \"$@\" > "+dir+"/args\n"+
 		"echo '{\"__CURSOR\":\"s=1;i=2\",\"MESSAGE\":\"up\"}'\necho 'journal corrupted' >&2\nexit 1\n"), 0o755))
