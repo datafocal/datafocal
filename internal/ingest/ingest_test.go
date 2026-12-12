@@ -430,7 +430,9 @@ func TestRunFlushesAndSavesOffsetsAtShutdown(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(name+"1\n"+name+"2\n"), 0o644))
 		cfg.Sources = append(cfg.Sources, Source{Path: path})
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(dir, offsetsKey), []byte(`{"`+cfg.Sources[0].Path+`":{"offset":3}}`), 0o644))
+	saved, err := json.Marshal(map[string]tail.Position{cfg.Sources[0].Path: {Offset: 3}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, offsetsKey), saved, 0o644))
 	collected := make(chan string, 7)
 	flushes := 0
 	stop := start(t, cfg, collector.Fake{

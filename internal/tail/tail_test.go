@@ -38,9 +38,12 @@ func next(t *testing.T, f Follower, n int) []Line {
 }
 
 // logFile returns the path to follow and the file it names, which a linked path reaches
-// through a symlink from another directory, as /var/log/containers does.
+// through a symlink from another directory, as /var/log/containers does; the file's directory
+// is resolved, as macOS's temporary directory is itself a link.
 func logFile(t *testing.T, linked bool) (path, target string) {
-	target = filepath.Join(t.TempDir(), "app.log")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	target = filepath.Join(dir, "app.log")
 	appendFile(t, target, "")
 	if !linked {
 		return target, target
