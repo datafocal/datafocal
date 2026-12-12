@@ -14,15 +14,14 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/signal"
 	"runtime/debug"
-	"syscall"
 	"time"
 
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/compact"
 	"github.com/datafocal/datafocal/internal/config"
 	"github.com/datafocal/datafocal/internal/segment"
+	"github.com/datafocal/datafocal/internal/service"
 	"github.com/datafocal/datafocal/internal/summary"
 )
 
@@ -62,13 +61,13 @@ const defaultConfigPath = "/etc/config/compactor.json"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	if err := run(); err != nil {
+	if err := service.Run(run); err != nil {
 		slog.Default().Error("run compactor", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(ctx context.Context) error {
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
 		return err
@@ -81,8 +80,6 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	cat := catalog.NewWithConfig(store, cfg.Tenant, catalog.Config{Retention: time.Duration(cfg.Retention), Grace: time.Duration(cfg.CatalogGrace), Writer: "compactor"})
 	snapshotter := catalog.NewSnapshotter(cat, catalog.SnapshotConfig{MinCommits: cfg.SnapshotMinCommits})
 	c := compact.NewWithConfig(cat, snapshotter, segment.NewReader(store), store, compact.Config{

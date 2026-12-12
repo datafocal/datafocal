@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -145,8 +146,12 @@ func writeFileAtomic(path string, data []byte, publish func(tmp, path string) er
 	return syncDir(dir)
 }
 
-// syncDir makes a rename into dir durable, which syncing the renamed file does not.
+// syncDir makes a rename into dir durable, which syncing the renamed file does not. Windows
+// cannot sync a directory, and NTFS journals the rename itself.
 func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("storage: open %s: %w", dir, err)

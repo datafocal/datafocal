@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -61,11 +60,6 @@ type Position struct {
 type FileID struct {
 	Device uint64 `json:"device"`
 	Inode  uint64 `json:"inode"`
-}
-
-func fileID(info fs.FileInfo) FileID {
-	st := info.Sys().(*syscall.Stat_t)
-	return FileID{Device: uint64(st.Dev), Inode: st.Ino} //nolint:unconvert // Dev is int32 on darwin
 }
 
 type watcher struct {
@@ -178,8 +172,9 @@ func resume(path, target string, from Position) (name string, offset int64, err 
 		return "", 0, fmt.Errorf("tail: list %s: %w", dir, err)
 	}
 	for _, entry := range entries {
-		if info, err := entry.Info(); err == nil && fileID(info) == from.File {
-			return filepath.Join(dir, entry.Name()), from.Offset, nil
+		name := filepath.Join(dir, entry.Name())
+		if info, err := entry.Info(); err == nil && fileID(name, info) == from.File {
+			return name, from.Offset, nil
 		}
 	}
 	return path, 0, nil
@@ -201,7 +196,7 @@ type follower struct {
 
 // open reads name, which is path or the file path named before a rotation, from offset.
 func (f *follower) open(name string, offset int64) error {
-	file, err := os.Open(name)
+	file, err := openFile(name)
 	if err != nil {
 		return fmt.Errorf("tail: open %s: %w", name, err)
 	}
@@ -213,7 +208,7 @@ func (f *follower) open(name string, offset int64) error {
 		return errors.Join(fmt.Errorf("tail: seek %s to %d: %w", name, offset, err), file.Close())
 	}
 	previous := f.file
-	f.file, f.id, f.reader, f.offset, f.partial = file, fileID(info), bufio.NewReader(file), offset, nil
+	f.file, f.id, f.reader, f.offset, f.partial = file, fileID(name, info), bufio.NewReader(file), offset, nil
 	if previous == nil {
 		return nil
 	}
@@ -352,7 +347,7 @@ func (f *follower) change() (change, error) {
 	}
 	next, err := os.Stat(f.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		if current.Sys().(*syscall.Stat_t).Nlink == 0 {
+		if unlinked(f.file, current) {
 			return removed, nil
 		}
 		return unchanged, nil // renamed away, and not yet recreated
