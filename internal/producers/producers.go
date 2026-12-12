@@ -8,37 +8,70 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"sync/atomic"
 )
 
 //go:embed *.json
 var embedded embed.FS
 
-var dirs = []fs.FS{embedded}
+var (
+	dirs  = []fs.FS{embedded}
+	added atomic.Int64 // Add's calls, so Cached sees each directory added
+)
 
-// Add adds dir's producer files after the embedded ones, as a test adds its own before
-// any package reads a section.
+// Add adds dir's producer files after the embedded ones, as the collector adds an
+// operator's before any package reads a section.
 func Add(dir fs.FS) {
 	dirs = append(dirs, dir)
+	added.Add(1)
+}
+
+// Cached is load's result, loaded again after Add adds a directory or load fails, for a
+// package that reads its section on every line.
+func Cached[T any](load func() (T, error)) func() (T, error) {
+	type loaded struct {
+		added int64
+		v     T
+	}
+	var last atomic.Pointer[loaded]
+	return func() (T, error) {
+		n := added.Load()
+		if l := last.Load(); l != nil && l.added == n {
+			return l.v, nil
+		}
+		v, err := load()
+		if err == nil {
+			last.Store(&loaded{n, v})
+		}
+		return v, err
+	}
 }
 
 // Section is the named section of every producer file, in file name order; each package
-// decodes its own, and a file that does not decode panics, as the files are embedded.
-func Section[T any](name string) []T {
+// decodes its own.
+func Section[T any](name string) ([]T, error) {
 	var all []T
 	for _, dir := range dirs {
-		all = append(all, section[T](dir, name)...)
+		items, err := section[T](dir, name)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
 	}
-	return all
+	return all, nil
 }
 
-func section[T any](dir fs.FS, name string) []T {
+func section[T any](dir fs.FS, name string) ([]T, error) {
 	var all []T
 	paths, _ := fs.Glob(dir, "*.json") // the pattern is valid
 	for _, path := range paths {
-		data, _ := fs.ReadFile(dir, path) // it was just listed
 		var sections map[string]json.RawMessage
-		if err := json.Unmarshal(data, &sections); err != nil {
-			panic(fmt.Sprintf("producers: %s: %v", path, err))
+		data, err := fs.ReadFile(dir, path)
+		if err == nil {
+			err = json.Unmarshal(data, &sections)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("producers: %s: %w", path, err)
 		}
 		raw, ok := sections[name]
 		if !ok {
@@ -48,9 +81,9 @@ func section[T any](dir fs.FS, name string) []T {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields() // a misspelt key would otherwise be ignored
 		if err := dec.Decode(&items); err != nil {
-			panic(fmt.Sprintf("producers: %s: %s: %v", path, name, err))
+			return nil, fmt.Errorf("producers: %s: %s: %w", path, name, err)
 		}
 		all = append(all, items...)
 	}
-	return all
+	return all, nil
 }

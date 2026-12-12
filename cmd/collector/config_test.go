@@ -27,6 +27,7 @@ func TestLoadConfigPrecedence(t *testing.T) {
 	t.Setenv("DATAFOCAL_CONFIG_FILE", path)
 	t.Setenv("DATAFOCAL_S3_ENDPOINT", "minio:9000")
 	t.Setenv("DATAFOCAL_SEAL_RETRY", "2s")
+	t.Setenv("DATAFOCAL_INGEST_PRODUCERSDIR", "/etc/datafocal/producers")
 	for _, tc := range []struct {
 		name          string
 		env           string
@@ -47,7 +48,7 @@ func TestLoadConfigPrecedence(t *testing.T) {
 			}
 			got, err := loadConfig(tc.args)
 			require.NoError(t, err)
-			want := settings{Config: collector.DefaultConfig(), Ingest: ingest.Config{Sources: []ingest.Source{{Path: "/var/log/app.log"}}, StateDir: "/state", Host: tc.host},
+			want := settings{Config: collector.DefaultConfig(), Ingest: ingest.Config{Sources: []ingest.Source{{Path: "/var/log/app.log"}}, StateDir: "/state", Host: tc.host, ProducersDir: "/etc/datafocal/producers"},
 				Store: config.Store{Kind: "s3", Root: tc.root, S3: storage.S3Config{Endpoint: "minio:9000", Bucket: "segments"}}}
 			want.Tenant, want.MaxRows, want.FlushAlignment = "shop", 12, time.Minute
 			want.Stream.Service = tc.service

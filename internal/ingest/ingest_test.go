@@ -355,7 +355,7 @@ func TestDiscoverReadsAuthLogAsSyslog(t *testing.T) {
 		"Oct 28 10:00:01|web1|systemd-logind|612||New session 41 of user deploy.",
 		"Oct 28 10:00:07|web1|sudo|||  deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/systemctl restart nginx",
 		"Oct 28 10:00:09|web1|sshd|8840||Invalid user admin from 203.0.113.9 port 40022",
-	}, discovered(t, root))
+	}, discovered(t, root, ""))
 }
 
 // testdata/producers/acme.json alone adds a producer: discover takes its source, and ingest
@@ -366,16 +366,42 @@ func TestOneFileAddsAProducer(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "acme", "current"),
 		[]byte("2026-10-28T10:00:01Z|W|billing|card declined\n2026-10-28T10:00:02Z|E|billing|ledger unreachable\n"), 0o644))
 	assert.Equal(t, []string{"Oct 28 10:00:01|node-1|billing||warn|card declined", "Oct 28 10:00:02|node-1|billing||error|ledger unreachable"},
-		discovered(t, root))
+		discovered(t, root, ""))
 }
 
-// discovered drains what discover finds under root with no journal, each record as
-// time|host|service|pid|level|message.
-func discovered(t *testing.T, root string) []string {
+// A producers dir adds producers as the embedded files do, and a file there that does not
+// decode fails New, naming the file.
+func TestProducersDirAddsProducers(t *testing.T) {
+	for _, tc := range []struct{ name, file, err string }{
+		{name: "a source and its format",
+			file: `{"formats":[{"name":"pump","syntax":"csv","columns":["time","service","message","watts"]}],"sources":[{"path":"pump/*.csv","parse":{"format":"pump"}}]}`},
+		{name: "an unknown key", file: `{"sources":[{"path":"pump/*.csv","pasre":{}}]}`, err: `pump.json: sources: json: unknown field "pasre"`},
+		{name: "not json", file: "path: pump/*.csv", err: "pump.json: invalid character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), t.TempDir() // removed after the case, which leaves its producers out again
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "pump.json"), []byte(tc.file), 0o644))
+			require.NoError(t, os.Mkdir(filepath.Join(root, "pump"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "pump", "a.csv"), []byte("2026-10-28T10:00:01Z,pump,started,212.4\n"), 0o644))
+			if tc.err != "" {
+				_, err := New(Config{ProducersDir: dir, StateDir: root, FlushInterval: time.Hour}, collector.Fake{})
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			assert.Equal(t, []string{"Oct 28 10:00:01|node-1|pump|||started"}, discovered(t, root, dir))
+		})
+	}
+}
+
+// discovered drains what New discovers under root, as the only log root, with no journal,
+// each record as time|host|service|pid|level|message.
+func discovered(t *testing.T, root, producersDir string) []string {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
+	defer func(roots, users []string) { identity.LogRoots, homes = roots, users }(identity.LogRoots, homes)
+	identity.LogRoots, homes = []string{root}, nil
 	var got []string
-	in, err := New(Config{Sources: discover(root), StateDir: root, Host: "node-1", FlushInterval: time.Hour},
+	in, err := New(Config{ProducersDir: producersDir, StateDir: root, Host: "node-1", FlushInterval: time.Hour},
 		collector.Fake{CollectFn: func(r segment.Record) (collector.CollectResult, error) {
 			cols := map[string]string{}
 			for _, c := range r.Columns {
