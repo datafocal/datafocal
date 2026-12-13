@@ -109,12 +109,14 @@ Each package does one step. Its API is one interface, per [STYLE.md](STYLE.md).
    object per line, positioned by a cursor field.
 3. **`logformat`** turns a raw line into a typed **record**. It strips the container
    runtime's wrapper, joins multi-line records such as stack traces, and reads the line in
-   a **format**: a regexp's named groups, or a JSON or logfmt line's keys, some of which
+   a **format**: a regexp's named groups, a JSON or logfmt line's keys, or a CSV line's
+   cells, typed as numbers where they read as one, some of which
    the format maps to canonical names such as `time`, `level`, `service` and `body`. A
    `body` is read again by auto, the rest of the record filling in what it lacks.
    - **`producers`** holds one JSON file per producer, such as `journald.json`,
      `syslog.json` and `klog.json`, with the formats and sources it adds, so supporting
-     a new producer is a file and no Go.
+     a new producer is a file and no Go. The collector adds the files in
+     `ingest.producers_dir` to them at start.
      LLM model and usage aliases are discovered at ingest; a fixed query-time expression prices them.
    - **`identity`** names the record's `service` and `host` from the record and its file's
      path: its own `service`, which a format maps from a journal unit or a syslog tag, a

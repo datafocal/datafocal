@@ -13,6 +13,11 @@ querier:
     enabled: true
     host: datafocal.example.com
 collector:
+  producers:
+    files:
+      meter.json: |-
+        {"formats": [{"name": "meter", "syntax": "csv", "columns": ["time", "watts"]}],
+         "sources": [{"path": "meter/*.csv", "parse": {"format": "meter"}}]}
   initContainers:
     - name: sidecar
       image: "busybox:{{ .Chart.AppVersion }}"

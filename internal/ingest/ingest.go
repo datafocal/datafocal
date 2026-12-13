@@ -63,6 +63,8 @@ type Config struct {
 	// CarriedFiles is how many files keep carry state, the least recently written dropped,
 	// so a session file idle past that many others loses its carried context; 1024 when zero.
 	CarriedFiles int `json:"carried_files"`
+	// ProducersDir holds more producer files, read once at New after the embedded ones.
+	ProducersDir string `json:"producers_dir"`
 }
 
 // batchLines bounds the lines Run takes from its followers at once to parse in parallel.
@@ -151,9 +153,11 @@ type parsed struct {
 
 // New loads each source's saved offset; Run opens the sources there.
 func New(cfg Config, c collector.Collector) (Ingest, error) {
-	if len(cfg.Sources) == 0 {
-		cfg.Sources = discoverHost()
+	sources, err := loadSources(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("ingest: %w", err)
 	}
+	cfg.Sources = sources
 	if cfg.StateDir == "" {
 		return nil, errors.New("ingest: state dir is required")
 	}
@@ -180,6 +184,24 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 	}
 	return &ingest{cfg: cfg, collector: c, resolver: identity.New(cfg.Host), parsers: map[string]logformat.Parser{},
 		redacted: map[string][]string{}, dated: map[string]time.Time{}, state: storage.NewFS(cfg.StateDir), offsets: offsets, pending: map[string][]tail.Position{}}, nil
+}
+
+// loadSources adds the producer files in cfg.ProducersDir before a source is discovered or a
+// format loaded, and is cfg's sources, else those discovered.
+func loadSources(cfg Config) ([]Source, error) {
+	if cfg.ProducersDir != "" {
+		if _, err := os.Stat(cfg.ProducersDir); err != nil {
+			return nil, fmt.Errorf("producers dir: %w", err)
+		}
+		producers.Add(os.DirFS(cfg.ProducersDir))
+	}
+	if _, err := producers.Section[Source]("sources"); err != nil {
+		return nil, err
+	}
+	if len(cfg.Sources) > 0 {
+		return cfg.Sources, nil
+	}
+	return discoverHost(), nil
 }
 
 // discoverHost is the sources under each log root and every user's AI agent sessions.
@@ -237,7 +259,8 @@ func detectedProducers(root string) (sources []Source, replaced []string) {
 		}
 		return filepath.Join(root, path)
 	}
-	for _, src := range producers.Section[Source]("sources") {
+	all, _ := producers.Section[Source]("sources") // New checked them
+	for _, src := range all {
 		if _, err := exec.LookPath(src.Detect); src.Detect != "" && err != nil {
 			continue
 		}
