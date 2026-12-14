@@ -142,8 +142,9 @@ func (p *parser) logQuery() selector.Query {
 func (p *parser) logExpr() logExpr {
 	var log logExpr
 	p.expect("{")
-	for p.Text != "}" {
-		if len(log.where) > 0 {
+	// A matcher of any service is dropped, so whether a comma is due depends on what was read.
+	for first := true; p.Text != "}"; first = false {
+		if !first {
 			p.expect(",")
 		}
 		label := p.ident()
