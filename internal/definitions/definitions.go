@@ -399,7 +399,7 @@ func lokiFault(parsed selector.Query, q string, ratio bool) error {
 	switch {
 	case parsed.Stage == nil || parsed.Stage.Kind != selector.StageAggregate || parsed.Stage.Rollup != nil:
 		return fmt.Errorf("%q is not a metric query", q)
-	case ratio && parsed.Stage.Measure != "count" && parsed.Stage.Measure != "rate":
+	case ratio && parsed.Stage.Measure != measureCount && parsed.Stage.Measure != "rate":
 		return fmt.Errorf("%q counts no events", q)
 	}
 	return nil

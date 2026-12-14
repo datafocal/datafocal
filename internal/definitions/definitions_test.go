@@ -116,6 +116,8 @@ spec:
 			Error{Name: "bad", Field: "spec.panels[0].kind", Message: `"pie" is not one of slo or [lines patterns stat table timeseries]`}},
 		{"a query that does not fit its kind", view("now-1h", "", "{kind: stat, query: '{service=\"a\"}', "+grid+"}"),
 			Error{Name: "bad", Field: "spec.panels[0].query", Message: `"{service=\"a\"}" is not an ungrouped aggregate of one measure, which a stat panel draws`}},
+		{"a table adding up bins of a max", view("now-1h", "", "{kind: table, query: 'max_over_time({service=\"a\"} | unwrap duration_ms [1h]) by (path)', "+grid+"}"),
+			Error{Name: "bad", Field: "spec.panels[0].query", Message: `"max_over_time({service=\"a\"} | unwrap duration_ms [1h]) by (path)" is not a total over the view's range, which a table panel draws: a max over [1h] bins can't be added up; use [all]`}},
 		{"a panel query that does not parse", view("now-1h", "", lines(`{service="a"} | line_format "x"`)),
 			Error{Name: "bad", Field: "spec.panels[0].query", Message: "at offset 16: the line_format stage is not supported"}},
 		{"an slo panel with a query", view("now-1h", "", "{kind: slo, slo: checkout-latency, query: '{service=\"a\"}', "+grid+"}"),
