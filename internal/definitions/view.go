@@ -63,10 +63,10 @@ var panelKinds = map[string]struct {
 		return s != nil && s.Kind == selector.StageAggregate && s.Bins != "" && s.Bins != "all"
 	}},
 	"stat": {"an ungrouped aggregate of one measure", func(s *selector.Stage) bool {
-		return s != nil && s.Kind == selector.StageAggregate && s.GroupBy == "" && len(s.Measures) == 0
+		return s != nil && s.Kind == selector.StageAggregate && (s.GroupBy == "" || s.GroupBy == selector.GroupByNone) && len(s.Measures) == 0
 	}},
 	"table": {"a grouped aggregate or top", func(s *selector.Stage) bool {
-		return s != nil && (s.Kind == selector.StageAggregate || s.Kind == selector.StageTop) && s.GroupBy != ""
+		return s != nil && (s.Kind == selector.StageAggregate || s.Kind == selector.StageTop) && s.GroupBy != "" && s.GroupBy != selector.GroupByNone
 	}},
 	"lines":    {"a log query", func(s *selector.Stage) bool { return s == nil }},
 	"patterns": {"a log query with | patterns", func(s *selector.Stage) bool { return s != nil && s.Kind == selector.StagePatterns }},
