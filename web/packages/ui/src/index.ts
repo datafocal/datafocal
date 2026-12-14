@@ -44,7 +44,7 @@ export {
   type EvidenceLine,
 } from "./drawer";
 export { Inspector, type InspectorProps, type Tab } from "./inspector";
-export { type AgentStep, agentStep, firstValue, lineText, unwrap } from "./line";
+export { type AgentStep, agentStep, clock, firstValue, lineText, unwrap } from "./line";
 export { Menu, type MenuItem, type MenuProps, type MenuSection } from "./menu";
 export { BarRow, type BarRowProps, type Kpi, Kpis, Meter, Panel, type PanelProps } from "./panel";
 export { Splitter, type SplitterProps } from "./split";

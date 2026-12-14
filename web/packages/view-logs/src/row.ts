@@ -1,5 +1,5 @@
 import type { FieldStat, LogLine } from "@datafocal/api";
-import { lineText, unwrap } from "@datafocal/ui";
+import { clock, lineText, unwrap } from "@datafocal/ui";
 
 // ranked sorts a line's key=value pairs by their field's signal, unranked fields last.
 export function ranked(
@@ -11,12 +11,6 @@ export function ranked(
     return i < 0 ? fields.length : i;
   };
   return pairs.sort(([a], [b]) => at(a) - at(b));
-}
-
-// clock is a line's time of day to the millisecond, the same width on every line.
-export function clock(ts: string): string {
-  const t = Date.parse(ts);
-  return Number.isNaN(t) ? ts.slice(11, 23) : new Date(t).toISOString().slice(11, 23);
 }
 
 // severity is the colour class of a level, whatever its producer spells it.

@@ -11,8 +11,18 @@ import {
   type Series,
   type TimeSpec,
 } from "@datafocal/api";
-import { navigate, useFocus, useSnapshot, useTimeRange } from "@datafocal/shell";
-import { Card, Chart, Failure, lineText, Menu, Panel, useAnswer, useLast } from "@datafocal/ui";
+import { around, navigate, useFocus, useSnapshot, useTimeRange } from "@datafocal/shell";
+import {
+  Card,
+  Chart,
+  clock,
+  Failure,
+  lineText,
+  Menu,
+  Panel,
+  useAnswer,
+  useLast,
+} from "@datafocal/ui";
 import { createElement, type ReactElement, type ReactNode, useEffect, useState } from "react";
 
 type PanelDef = GetViewResponse["view"]["panels"][number];
@@ -104,6 +114,24 @@ export const table = (label: string, rows: ReactNode[][], head?: string[]): Reac
         ),
       );
 
+// lineRow is a lines panel's row: a line's time, level and text, which opens the line in Logs
+// on the panel's query, around its time, when the line says where it is.
+function lineRow(l: LogLine, query: string): ReactNode[] {
+  const text = lineText(l);
+  if (!l.segment) {
+    return [clock(l.timestamp), l.level, text];
+  }
+  const { from, to } = around(Date.parse(l.timestamp));
+  const focus = { segment: l.segment, row: l.row };
+  const open = () => navigate({ view: "logs", query, focus, time: `${from},${to}` });
+  const link = createElement(
+    "button",
+    { type: "button", className: "vw-open", onClick: open },
+    text,
+  );
+  return [clock(l.timestamp), l.level, link];
+}
+
 // draw is the panel's answer drawn as its kind draws it.
 function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
   if (!("canonical" in d)) {
@@ -126,7 +154,8 @@ function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
     lines: () =>
       table(
         p.title,
-        listed<LogLine>(d.result, "lines").map((l) => [lineText(l)]),
+        listed<LogLine>(d.result, "lines").map((l) => lineRow(l, d.canonical)),
+        ["Time", "Level", "Message"],
       ),
   };
   return kinds[p.kind]?.();

@@ -59,6 +59,18 @@
 .vw-cell td:last-child:not(:first-child) {
   text-align: right;
 }
+/* A lines panel's message opens the line in Logs. */
+.vw-cell .vw-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
 .vw-cell.stale {
   opacity: 0.6;
 }

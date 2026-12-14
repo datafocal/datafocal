@@ -40,7 +40,10 @@ function render(path: string, answer?: Answer) {
       return data instanceof Error ? Promise.reject(data) : data && { data, meta: {} };
     },
   });
-  const routes = [{ path: "/ui/views", view: ViewsView }];
+  const routes = [
+    { path: "/ui/views", view: ViewsView },
+    { path: "/ui/logs", view: () => null },
+  ];
   root = createRoot(document.body.appendChild(document.createElement("div")));
   root.render(createElement(Shell, { routes, client: fixtures }));
 }
@@ -222,6 +225,40 @@ test("a timeseries brush narrows the range, and a pick opens a Moment", async ()
     at(type, 1);
   }
   await expect.element(page.getByLabelText("Focus")).toBeVisible();
+});
+
+test("a lines panel shows each line's time and level, and a line opens in Logs on it", async () => {
+  const p = sample.view.panels[5] ?? {};
+  const line = {
+    timestamp: "2026-07-27T10:15:30.25Z",
+    level: "error",
+    message: "upstream timed out",
+  };
+  const lines = [
+    { ...line, pattern_id: "p1", segment: "s1", row: 41 },
+    { ...line, message: "no place", pattern_id: "p2", row: 0 },
+  ];
+  const answer = {
+    canonical: "q",
+    call: { tool: "search_logs", args: {} },
+    result: { mode: "lines", lines },
+  };
+  render(`${time}/name=querier/var-path=*`, (tool) =>
+    tool === "get_view" ? withPanels(p) : tool === "query" ? answer : undefined,
+  );
+  await expect.element(page.getByRole("table", { name: "Failures" })).toBeVisible();
+  const text = (sel: string) => [...document.querySelectorAll(sel)].map((c) => c.textContent);
+  expect(text(".vw-cell th")).toEqual(["Time", "Level", "Message"]);
+  expect(text(".vw-cell tbody td")).toEqual([
+    ...["10:15:30.250", "error", "upstream timed out"],
+    ...["10:15:30.250", "error", "no place"],
+  ]);
+  expect(document.querySelectorAll(".vw-cell tbody button")).toHaveLength(1);
+  await click("upstream timed out");
+  await expect.poll(() => decodeURIComponent(location.pathname)).toContain("/ui/logs/");
+  expect(decodeURIComponent(location.pathname)).toContain(
+    '/query=q/focus={"segment":"s1","row":41}/time=2026-07-27T10:10:30.250Z,2026-07-27T10:20:30.250Z',
+  );
 });
 
 test.each([

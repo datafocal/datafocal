@@ -14,6 +14,12 @@ export function unwrap(v: string): string {
   }
 }
 
+// clock is a line's time of day to the millisecond, the same width on every line.
+export function clock(ts: string): string {
+  const t = Date.parse(ts);
+  return Number.isNaN(t) ? ts.slice(11, 23) : new Date(t).toISOString().slice(11, 23);
+}
+
 // lineText is what a line says: its message, or for a record without one its longest field
 // holding words, which is where a structured record keeps its prose.
 export function lineText(l: LogLine): string {
