@@ -22,6 +22,8 @@ const (
 	KindDistinct
 	KindSum
 	KindRatio
+	// KindAvg is a field's mean, a sum over the rows holding it divided by their count.
+	KindAvg
 	// The sequence kinds read a group's values in time order, so only a scan answers them.
 	KindFirst
 	KindLast
@@ -76,6 +78,7 @@ var measureTable = map[Kind]measureSpec{
 	// The field is optional and picks what is being divided: bare "ratio" is a quotient
 	// of row counts, "ratio:bytes" a quotient of sums over that column.
 	KindRatio:   {name: "ratio", fieldPolicy: fieldOptional},
+	KindAvg:     {name: "avg", fieldPolicy: fieldRequired, lengths: true},
 	KindFirst:   {name: "first", fieldPolicy: fieldRequired},
 	KindLast:    {name: "last", fieldPolicy: fieldRequired},
 	KindMin:     {name: "min", fieldPolicy: fieldRequired, lengths: true},
