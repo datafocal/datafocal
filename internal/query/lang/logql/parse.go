@@ -361,7 +361,7 @@ func equal(a selector.Predicate) func(selector.Predicate) bool {
 }
 
 // aggregation reads a range aggregation, alone or under sum, grouped by at most one
-// label, where a rollup is grouped by its inner aggregation's.
+// label, where a sum by none is one total and a rollup is grouped by its inner aggregation's.
 func (p *parser) aggregation(kind string) selector.Query {
 	if p.Text != "sum" {
 		q := p.rangeAggregation(kind)
@@ -379,7 +379,7 @@ func (p *parser) aggregation(kind string) selector.Query {
 	if q.Stage.Rollup != nil {
 		p.FailAt(at, "a rollup cannot be summed")
 	}
-	q.Stage.GroupBy = cmp.Or(group, p.groupBy())
+	q.Stage.GroupBy = cmp.Or(group, p.groupBy(), selector.GroupByNone)
 	return q
 }
 

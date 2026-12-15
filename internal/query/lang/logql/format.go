@@ -131,9 +131,14 @@ func formatValue(p selector.Predicate) string {
 	return strconv.Quote(p.Value)
 }
 
-// formatAggregation prints a count, rate or sum summed by its group, and any other
-// measure grouped after it, as Loki groups an unwrapped range aggregation.
+// formatAggregation prints a count, rate or sum summed by its group, any other measure
+// grouped after it, as Loki groups an unwrapped range aggregation, and one total as a sum.
 func formatAggregation(log string, st selector.Stage) (string, error) {
+	if st.GroupBy == selector.GroupByNone {
+		st.GroupBy = ""
+		agg, err := formatAggregation(log, st)
+		return "sum(" + agg + ")", err
+	}
 	name, field, _ := strings.Cut(st.Measure, ":")
 	if st.OrdinalOf != "" {
 		log += " | ordinal by (" + st.OrdinalOf + ")"

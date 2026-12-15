@@ -57,6 +57,8 @@ func TestParseRoundTrips(t *testing.T) {
 		{`sum by (host) (rate({job="mysql"} |= "error" | json | duration > 10 [1m]))`, agg(selector.StageAggregate, "rate", "host", "1m",
 			mysql, selector.Predicate{Field: "message", Op: selector.OpMatch, Value: "error"}, selector.Predicate{Field: "duration", Op: selector.OpGt, Value: "10"})},
 		{`sum(count_over_time({job="mysql"}[5m])) by (level)`, agg(selector.StageAggregate, "count", "level", "5m", mysql)},
+		{`sum(count_over_time({job="mysql"}[5m]))`, agg(selector.StageAggregate, "count", "none", "5m", mysql)},
+		{`sum(max_over_time({job="mysql"} | unwrap duration_ms [all]))`, agg(selector.StageAggregate, "max:duration_ms", "none", "all", mysql)},
 		{`quantile_over_time(0.95, {job="mysql"} | unwrap duration_ms [5m]) by (route)`,
 			agg(selector.StageAggregate, "p95:duration_ms", "route", "5m", mysql)},
 		{`sum_over_time({job="mysql"} | unwrap bytes [1h])`, agg(selector.StageAggregate, "sum:bytes", "", "1h", mysql)},

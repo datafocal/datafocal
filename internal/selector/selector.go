@@ -261,6 +261,10 @@ const (
 	StageTrace     = "trace"
 )
 
+// GroupByNone is the Stage.GroupBy of one series of every row, where an empty GroupBy is
+// one series per pattern.
+const GroupByNone = "none"
+
 // Stage is a query's operation over its predicates, where a top stage keeps the K largest of its aggregate's series.
 type Stage struct {
 	Kind    string `json:"kind"`

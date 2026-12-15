@@ -55,6 +55,13 @@ spec:
     query: count_over_time({service="$service", level!="$level"} [1h])
   - grid:
       h: 2
+      w: 3
+      x: 0
+      "y": 4
+    kind: stat
+    query: sum(count_over_time({service="a"} [all]))
+  - grid:
+      h: 2
       w: 9
       x: 3
       "y": 4

@@ -201,7 +201,7 @@ func (t toolSet) Aggregate(ctx context.Context, req AggregateRequest) (query.Env
 
 // groupByOf is a group_by as the series reads it: none, one series of every row.
 func groupByOf(groupBy string) string {
-	if groupBy == "none" {
+	if groupBy == selector.GroupByNone {
 		return series.Total
 	}
 	return groupBy

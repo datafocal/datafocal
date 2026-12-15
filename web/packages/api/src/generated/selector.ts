@@ -53,6 +53,7 @@ export const StageAggregate = "aggregate";
 export const StageTop = "top";
 export const StageExplain = "explain";
 export const StageTrace = "trace";
+export const GroupByNone = "none";
 export interface Stage {
   kind: string;
   measure?: string;
