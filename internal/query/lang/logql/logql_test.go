@@ -78,6 +78,7 @@ func TestParseRoundTrips(t *testing.T) {
 		{`{app="x"} | message.role="user"`, selector.Query{Where: []selector.Predicate{app, {Field: "message.role", Op: selector.OpEq, Value: "user"}}}},
 		{`{app="x"} | compact-revision > 3`, selector.Query{Where: []selector.Predicate{app, {Field: "compact-revision", Op: selector.OpGt, Value: "3"}}}},
 		{`{service=~".+"}`, selector.Query{}},
+		{`{service=~".+", job="mysql"}`, selector.Query{Where: []selector.Predicate{mysql}}},
 		{`{service=~".*"} |= "x"`, selector.Query{Where: []selector.Predicate{{Field: "message", Op: selector.OpMatch, Value: "x"}}}},
 		{`{service=~"api.+"}`, selector.Query{Where: []selector.Predicate{{Field: "service", Op: selector.OpRegex, Value: "^(?:api.+)$"}}}},
 		{`{k8s.pod="api-1"}`, selector.Query{Where: []selector.Predicate{{Field: "k8s.pod", Op: selector.OpEq, Value: "api-1"}}}},
