@@ -58,7 +58,7 @@ test.each([
 });
 
 test.each([
-  ["", 0, ["count_over_time", "rate", "sum", "quantile_over_time", "topk"]],
+  ["", 0, ["count_over_time", "rate", "sum", "avg_over_time", "quantile_over_time", "topk"]],
   ["{se", 3, ["service"]],
   ['{a="x", ', 8, ["service", "status"]],
   ['{a="x"} | j', 11, ["json"]],

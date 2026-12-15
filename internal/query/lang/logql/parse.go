@@ -24,6 +24,7 @@ const (
 	quantilePrefix = "p"
 	countMeasure   = "count"
 	sumMeasure     = "sum"
+	avgMeasure     = "avg"
 	// A label's regex matches the whole value, as in Loki and Prometheus, and a line's
 	// matches anywhere in it; unanchored is the pattern that matches any text.
 	anchorPrefix = "^(?:"
@@ -59,7 +60,7 @@ var lineFilters = map[string]selector.Op{
 var rangeMeasures = map[string]string{
 	"count_over_time": countMeasure, "rate": "rate", "sum_over_time": sumMeasure, "quantile_over_time": quantilePrefix,
 	"first_over_time": "first", "last_over_time": "last", "min_over_time": "min", "max_over_time": "max",
-	"max_run_over_time": "max_run", "changes_over_time": "changes",
+	"max_run_over_time": "max_run", "changes_over_time": "changes", "avg_over_time": avgMeasure,
 }
 
 var binaryOps = []string{"+", "-", "*", "/", "%", "^", "==", "!=", "<", "<=", ">", ">=", "and", "or", "unless"}
@@ -428,6 +429,8 @@ func (p *parser) rangeAggregation(kind string) selector.Query {
 	}
 	if log.unwrap != "" {
 		measure += ":" + log.unwrap
+	} else if measure == avgMeasure {
+		p.FailAt(at, "the %s function averages a field, which needs an unwrap", fn)
 	}
 	bins := p.bins()
 	p.expect(")")

@@ -107,6 +107,9 @@ func (r reader) Read(ctx context.Context, req Request) (Result, error) {
 	if req.Measure.Kind == KindRatio {
 		return r.ratio(ctx, req)
 	}
+	if req.Measure.Kind == KindAvg {
+		return r.avg(ctx, req)
+	}
 	if len(req.Measures) > 0 {
 		return r.eachFromRows(ctx, req)
 	}
