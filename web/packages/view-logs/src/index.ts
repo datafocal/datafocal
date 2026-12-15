@@ -8,7 +8,7 @@ import {
   useTimeRange,
   type ViewProps,
 } from "@datafocal/shell";
-import { Chip, Menu, type MenuSection, Splitter, useLast } from "@datafocal/ui";
+import { Chip, clock, Menu, type MenuSection, Splitter, useLast } from "@datafocal/ui";
 import { createElement, type ReactElement, useCallback, useMemo, useState } from "react";
 import { QueryBar } from "./bar";
 import { FieldRail } from "./fields";
@@ -16,7 +16,7 @@ import { Histogram } from "./histogram";
 import { InsightsMode } from "./insights";
 import { useAsync } from "./lines";
 import { PatternsMode } from "./patterns";
-import { clock, markRegex } from "./row";
+import { markRegex } from "./row";
 import { compile, highlights, isPlain, withFilter } from "./search";
 import { StatusBar } from "./status";
 import { openStream, type Stream } from "./stream";
