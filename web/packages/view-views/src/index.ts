@@ -11,6 +11,7 @@ import {
 import { button, download, ImportForm, Show, useAnswer } from "@datafocal/ui";
 import { createElement, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { Builder } from "./builder";
+import { Expanded } from "./expanded";
 import { table, ViewPanel } from "./panel";
 import "./views.css";
 
@@ -98,7 +99,12 @@ function useVars(client: DataFocalClient, view: View, time: TimeSpec) {
   }
   const bar = variables.map((v, i) => {
     const onChange = (e: Change) =>
-      navigate({ view: "views", name: view.name, vars: { ...values, [v.name]: e.target.value } });
+      navigate({
+        view: "views",
+        name: view.name,
+        vars: { ...values, [v.name]: e.target.value },
+        ...(params["panel"] !== undefined && { panel: params["panel"] }),
+      });
     const options = [...new Set([v.allowAll ? "*" : "", values[v.name], ...(choices?.[i] ?? [])])]
       .filter((c) => c !== undefined && c !== "")
       .map((c) => createElement("option", { key: c, value: c }, c === "*" ? "All" : c));
@@ -118,15 +124,21 @@ function usePanelTime(): { time: TimeSpec; now: number | undefined } {
   return range.to.startsWith("now") ? ticking : { time: pinned, now: undefined };
 }
 
-// Grid is the view's variables bar over its panels, each read on its own.
+// Grid is the view's variables bar over its panels, each read on its own, or over the one
+// panel the URL expands.
 function Grid({ client, view }: { client: DataFocalClient; view: View }): ReactNode {
+  const { panel } = useParams();
   const { time, now } = usePanelTime();
   const { vars, bar } = useVars(client, view, time);
+  const variables = { key: "v", className: "vw-row", role: "group", "aria-label": "Variables" };
+  if (panel !== undefined) {
+    const expanded = { key: "x", client, view, index: Number(panel), time, now, vars };
+    return [createElement("div", variables, bar), createElement(Expanded, expanded)];
+  }
   const props = { client, view: view.name, time, now, vars };
   const panels = view.panels.map((panel, index) =>
     createElement(ViewPanel, { key: index, index, panel, ...props }),
   );
-  const variables = { key: "v", className: "vw-row", role: "group", "aria-label": "Variables" };
   return [
     createElement("div", variables, bar),
     createElement("div", { key: "g", className: "vw-grid" }, panels),
