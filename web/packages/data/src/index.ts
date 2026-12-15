@@ -1,4 +1,5 @@
 import type { Envelope, DataFocalClient, LogLine, SearchResponse, Selector } from "@datafocal/api";
+import { matches } from "./match";
 
 // RowWindow is a slice of the lines a tail holds, oldest first.
 export type RowWindow = readonly LogLine[];
@@ -80,6 +81,8 @@ export function createTail(client: DataFocalClient, opts: { capacity: number }):
   const take = (b: Envelope<SearchResponse>) => {
     error = undefined;
     for (const l of b.data.lines ?? []) {
+      // The tail sends every line; keep the selector's.
+      if (!matches(selector, l)) continue;
       meter.count();
       ring.push(l);
     }
