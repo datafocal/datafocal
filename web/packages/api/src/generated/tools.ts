@@ -68,6 +68,14 @@ export interface Anomaly {
 }
 
 //////////
+// source: arithmetic.go
+
+export interface ArithmeticCall {
+  selector: selector.Selector;
+  calls: AggregateRequest[];
+}
+
+//////////
 // source: attribute_writes.go
 
 export interface EntityRef {

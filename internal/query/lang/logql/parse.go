@@ -25,6 +25,7 @@ const (
 	countMeasure   = "count"
 	sumMeasure     = "sum"
 	avgMeasure     = "avg"
+	derivMeasure   = "deriv"
 	// A label's regex matches the whole value, as in Loki and Prometheus, and a line's
 	// matches anywhere in it; unanchored is the pattern that matches any text.
 	anchorPrefix = "^(?:"
@@ -61,12 +62,19 @@ var rangeMeasures = map[string]string{
 	"count_over_time": countMeasure, "rate": "rate", "sum_over_time": sumMeasure, "quantile_over_time": quantilePrefix,
 	"first_over_time": "first", "last_over_time": "last", "min_over_time": "min", "max_over_time": "max",
 	"max_run_over_time": "max_run", "changes_over_time": "changes", "avg_over_time": avgMeasure,
+	// A DataFocal extension, after Prometheus's deriv: a field's slope per second.
+	"deriv_over_time": derivMeasure,
 }
 
 var binaryOps = []string{"+", "-", "*", "/", "%", "^", "==", "!=", "<", "<=", ">", ">=", "and", "or", "unless"}
 
 // parser is a Lexer with the grammar's productions.
-type parser struct{ *lang.Lexer }
+// parser reads one query; arithmetic is set once an operator between queries is read, after
+// which a comparison is the arithmetic's rather than the last aggregation's.
+type parser struct {
+	*lang.Lexer
+	arithmetic bool
+}
 
 // logExpr is a log query: its predicates, its DataFocal stage and a metric query's
 // unwrapped field and the column it bins by position within.
@@ -80,15 +88,24 @@ type logExpr struct {
 
 func (logql) Parse(q string) (parsed selector.Query, err error) {
 	defer lang.Recover(&err)
-	p := parser{lang.NewLexer(q, scanner.ScanIdents|scanner.ScanInts|scanner.ScanFloats|scanner.ScanStrings|scanner.ScanRawStrings, isIdentRune, "|!=<>", "=~")}
+	p := parser{Lexer: lang.NewLexer(q, scanner.ScanIdents|scanner.ScanInts|scanner.ScanFloats|scanner.ScanStrings|scanner.ScanRawStrings, isIdentRune, "|!=<>", "=~")}
 	if p.Text == "{" {
 		parsed = p.logQuery()
 	} else {
-		parsed = p.metricQuery()
+		at := p.Pos
+		parsed = p.operation(1)
+		if fault := arithmeticFault(&parsed); fault != "" {
+			p.FailAt(at, "%s", fault)
+		}
+		// As in Prometheus, a comparison after arithmetic keeps the bins that satisfy it.
+		if op, ok := ops[p.Text]; ok && parsed.Binary != nil && op != selector.OpRegex && op != selector.OpNoRegex {
+			p.Next()
+			parsed.Binary.Keep = &selector.HavingClause{Op: op, Value: p.Number()}
+		}
 	}
 	if p.Tok != scanner.EOF {
 		if slices.Contains(binaryOps, p.Text) {
-			p.FailAt(p.Pos, "binary operations between queries are not supported")
+			p.FailAt(p.Pos, "the %s operator between queries is not supported", p.Text)
 		}
 		p.FailAt(p.Pos, "unexpected %q", p.Text)
 	}
@@ -259,6 +276,81 @@ func (p *parser) pattern(op selector.Op, label bool) string {
 	return s
 }
 
+// quantileDigits spells a quantile as the measure does, the digits of its fraction: 0.95 as
+// 95, 0.5 as 50 and 0.99865 as 99865, to six places.
+func quantileDigits(q float64) string {
+	digits := strings.TrimPrefix(strconv.FormatFloat(math.Round(q*1e6)/1e6, 'f', -1, 64), "0.")
+	if len(digits) == 1 {
+		digits += "0"
+	}
+	return digits
+}
+
+// precedence is how tightly each arithmetic operator binds.
+var precedence = map[string]int{selector.OpAdd: 1, selector.OpSub: 1, selector.OpMul: 2, selector.OpDiv: 2}
+
+// operation reads operands joined by operators binding at least as tightly as least, each
+// operator applying left to right.
+func (p *parser) operation(least int) selector.Query {
+	q := p.operand()
+	for prec := precedence[p.Text]; prec >= least && prec > 0; prec = precedence[p.Text] {
+		op := p.Text
+		p.Next()
+		p.arithmetic = true
+		q = selector.Query{Binary: &selector.Binary{Op: op, Left: q, Right: p.operation(prec + 1)}}
+	}
+	return q
+}
+
+// operand is a parenthesized arithmetic, a number or a metric query.
+func (p *parser) operand() selector.Query {
+	switch {
+	case p.Text == "(":
+		p.Next()
+		q := p.operation(1)
+		p.expect(")")
+		return q
+	case p.Tok == scanner.Int || p.Tok == scanner.Float:
+		n := p.Number()
+		return selector.Query{Number: &n}
+	}
+	return p.metricQuery()
+}
+
+// arithmeticFault is why q's arithmetic cannot be evaluated, or empty when it can or q is a
+// metric query. An operand without a grouping is one total, which applies to each series
+// of the other side.
+func arithmeticFault(q *selector.Query) string {
+	if q.Binary == nil {
+		if q.Number != nil {
+			return "a number alone is not a query"
+		}
+		return ""
+	}
+	leaves := q.Leaves()
+	if len(leaves) == 0 {
+		return "arithmetic needs a metric query on one side"
+	}
+	group := ""
+	for _, leaf := range leaves {
+		st := leaf.Stage
+		if st.Kind != selector.StageAggregate || len(st.Measures) > 0 || st.Rollup != nil || st.Having != nil || st.Sort != "" || st.OrdinalOf != "" {
+			return "arithmetic takes range aggregations, alone or summed"
+		}
+		if st.Bins != leaves[0].Stage.Bins {
+			return "arithmetic needs one range on every side"
+		}
+		if st.GroupBy == "" {
+			st.GroupBy = selector.GroupByNone
+		}
+		if st.GroupBy != selector.GroupByNone && cmp.Or(group, st.GroupBy) != st.GroupBy {
+			return "arithmetic needs one grouping label on every side"
+		}
+		group = cmp.Or(group, st.GroupBy)
+	}
+	return ""
+}
+
 func (p *parser) metricQuery() selector.Query {
 	if p.Text != "topk" {
 		return p.measures()
@@ -336,7 +428,7 @@ func (p *parser) measureTerm() measureTerm {
 		p.expect("(")
 	}
 	t := measureTerm{q: p.aggregation(selector.StageAggregate), sort: sorted}
-	if op, ok := ops[p.Text]; ok && op != selector.OpRegex && op != selector.OpNoRegex {
+	if op, ok := ops[p.Text]; ok && !p.arithmetic && op != selector.OpRegex && op != selector.OpNoRegex {
 		p.Next()
 		t.having = &selector.HavingClause{Op: op, Value: p.Number()}
 	}
@@ -410,7 +502,7 @@ func (p *parser) rangeAggregation(kind string) selector.Query {
 	p.Next()
 	p.expect("(")
 	if measure == quantilePrefix {
-		measure += strconv.FormatFloat(math.Round(p.Number()*1e6)/1e4, 'f', -1, 64)
+		measure += quantileDigits(p.Number())
 		p.expect(",")
 	}
 	// A parenthesized log query, (Q)[r], is the same log query.
@@ -429,8 +521,8 @@ func (p *parser) rangeAggregation(kind string) selector.Query {
 	}
 	if log.unwrap != "" {
 		measure += ":" + log.unwrap
-	} else if measure == avgMeasure {
-		p.FailAt(at, "the %s function averages a field, which needs an unwrap", fn)
+	} else if measure == avgMeasure || measure == derivMeasure {
+		p.FailAt(at, "the %s function reads a field's values, which needs an unwrap", fn)
 	}
 	bins := p.bins()
 	p.expect(")")

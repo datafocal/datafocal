@@ -397,7 +397,7 @@ func queryFault(q selector.Query, text string, metricQuery bool) string {
 	switch {
 	case metricQuery && (q.Stage == nil || q.Stage.Kind != selector.StageAggregate || q.Stage.Rollup != nil || len(q.Stage.Measures) > 0):
 		return "is not a metric query of one measure"
-	case !metricQuery && q.Stage != nil:
+	case !metricQuery && (q.Stage != nil || q.Binary != nil):
 		return "is not a log query"
 	case variable.MatchString(text):
 		return "uses a $variable, which only a view's panel predicate value may"

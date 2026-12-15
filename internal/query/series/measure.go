@@ -24,6 +24,8 @@ const (
 	KindRatio
 	// KindAvg is a field's mean, a sum over the rows holding it divided by their count.
 	KindAvg
+	// KindDeriv is a field's slope per second, the least-squares line through its values.
+	KindDeriv
 	// The sequence kinds read a group's values in time order, so only a scan answers them.
 	KindFirst
 	KindLast
@@ -79,6 +81,7 @@ var measureTable = map[Kind]measureSpec{
 	// of row counts, "ratio:bytes" a quotient of sums over that column.
 	KindRatio:   {name: "ratio", fieldPolicy: fieldOptional},
 	KindAvg:     {name: "avg", fieldPolicy: fieldRequired, lengths: true},
+	KindDeriv:   {name: "deriv", fieldPolicy: fieldRequired, lengths: true},
 	KindFirst:   {name: "first", fieldPolicy: fieldRequired},
 	KindLast:    {name: "last", fieldPolicy: fieldRequired},
 	KindMin:     {name: "min", fieldPolicy: fieldRequired, lengths: true},

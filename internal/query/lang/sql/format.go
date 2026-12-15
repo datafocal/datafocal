@@ -2,6 +2,7 @@ package sql
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,6 +16,9 @@ var opText = map[selector.Op]string{
 }
 
 func (sql) Format(q selector.Query) (string, error) {
+	if q.Binary != nil || q.Number != nil {
+		return "", errors.New("sql has no arithmetic between queries")
+	}
 	where, err := formatWhere(q.Where)
 	if err != nil || q.Stage == nil {
 		return "SELECT * FROM " + table + where, err
