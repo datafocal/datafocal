@@ -121,3 +121,25 @@
   font-size: 12px;
   color: var(--ink-3);
 }
+/* An expanded panel: Close over its query, the panel filling the window. */
+.vw-expanded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin: 8px 0;
+}
+.vw-query {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.vw-query textarea {
+  flex: 1;
+  font: 12px var(--mono);
+  resize: vertical;
+}
+.vw-expanded {
+  grid-auto-rows: 60px;
+}

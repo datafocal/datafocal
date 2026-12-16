@@ -55,13 +55,15 @@ export type Destination =
       group?: string;
       query?: string;
     }
-  // name opens a saved view, or its builder; vars are var-<name> segments; query is a panel to add.
+  // name opens a saved view, or its builder; vars are var-<name> segments; query is a panel to add;
+  // panel, a panel's index, opens that panel alone, filling the window.
   | {
       view: "views";
       name?: string;
       mode?: "edit" | "new" | "import";
       vars?: Readonly<Record<string, string>>;
       query?: string;
+      panel?: string;
     }
   | {
       view: "ai";
