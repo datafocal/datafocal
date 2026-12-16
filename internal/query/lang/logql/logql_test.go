@@ -14,6 +14,17 @@ func agg(kind, measure, groupBy, bins string, where ...selector.Predicate) selec
 	return selector.Query{Where: where, Stage: &selector.Stage{Kind: kind, Measure: measure, GroupBy: groupBy, Bins: bins}}
 }
 
+func binary(op string, left, right selector.Query) selector.Query {
+	return selector.Query{Binary: &selector.Binary{Op: op, Left: left, Right: right}}
+}
+
+func number(n float64) selector.Query { return selector.Query{Number: &n} }
+
+func keep(q selector.Query, op selector.Op, v float64) selector.Query {
+	q.Binary.Keep = &selector.HavingClause{Op: op, Value: v}
+	return q
+}
+
 // rollup is a per-session max of input_tokens, or for a count of pattern_id's max_run,
 // rolled up by measure in bins.
 func rollup(measure, bins string) selector.Query {
@@ -64,12 +75,35 @@ func TestParseRoundTrips(t *testing.T) {
 		{`sum_over_time({job="mysql"} | unwrap bytes [1h])`, agg(selector.StageAggregate, "sum:bytes", "", "1h", mysql)},
 		{`avg_over_time({job="mysql"} | unwrap duration_ms [5m]) by (route)`,
 			agg(selector.StageAggregate, "avg:duration_ms", "route", "5m", mysql)},
+		{`(1.5 - last_over_time({job="mysql"} | unwrap lift_mm [all]) by (route)) / deriv_over_time({job="mysql"} | unwrap lift_mm [all]) by (route) > 0`,
+			keep(binary("/", binary("-", number(1.5), agg(selector.StageAggregate, "last:lift_mm", "route", "all", mysql)),
+				agg(selector.StageAggregate, "deriv:lift_mm", "route", "all", mysql)), selector.OpGt, 0)},
+		{`quantile_over_time(0.99865, {job="mysql"} | unwrap duration_ms [all]) by (route)`,
+			agg(selector.StageAggregate, "p99865:duration_ms", "route", "all", mysql)},
+		{`quantile_over_time(0.999, {job="mysql"} | unwrap duration_ms [all])`,
+			agg(selector.StageAggregate, "p999:duration_ms", "", "all", mysql)},
+		{`quantile_over_time(0.00135, {job="mysql"} | unwrap duration_ms [all])`,
+			agg(selector.StageAggregate, "p00135:duration_ms", "", "all", mysql)},
+		{`deriv_over_time({job="mysql"} | unwrap duration_ms [1h]) by (route)`,
+			agg(selector.StageAggregate, "deriv:duration_ms", "route", "1h", mysql)},
 		{`sum_over_time({job="agent"} | unwrap len(text) [1h]) by (type)`, agg(selector.StageAggregate, "sum:len(text)", "type", "1h", selector.Predicate{Field: "job", Op: selector.OpEq, Value: "agent"})},
 		{`quantile_over_time(0.5, {job="agent"} | unwrap bytes(body) [1h])`, agg(selector.StageAggregate, "p50:bytes(body)", "", "1h", selector.Predicate{Field: "job", Op: selector.OpEq, Value: "agent"})},
 		{`topk(10,sum(rate({region="us-east1"}[5m])) by (name))`, top},
 		{`max_run_over_time({job="agent"} | unwrap pattern_id [all]) by (session_id)`,
 			agg(selector.StageAggregate, "max_run:pattern_id", "session_id", "all", selector.Predicate{Field: "job", Op: selector.OpEq, Value: "agent"})},
 		{`first_over_time({job="mysql"} | unwrap level [5m])`, agg(selector.StageAggregate, "first:level", "", "5m", mysql)},
+		{`sum(count_over_time({job="mysql", status="500"}[1h])) / sum(count_over_time({job="mysql"}[1h]))`,
+			binary("/", agg(selector.StageAggregate, "count", "none", "1h", mysql, selector.Predicate{Field: "status", Op: selector.OpEq, Value: "500"}),
+				agg(selector.StageAggregate, "count", "none", "1h", mysql))},
+		{`1 - count_over_time({job="mysql", status="500"}[all]) by (route) / count_over_time({job="mysql"}[all]) by (route)`,
+			binary("-", number(1), binary("/", agg(selector.StageAggregate, "count", "route", "all", mysql, selector.Predicate{Field: "status", Op: selector.OpEq, Value: "500"}),
+				agg(selector.StageAggregate, "count", "route", "all", mysql)))},
+		{`(max_over_time({job="mysql"} | unwrap duration_ms [5m]) by (route) - min_over_time({job="mysql"} | unwrap duration_ms [5m])) / 2`,
+			binary("/", binary("-", agg(selector.StageAggregate, "max:duration_ms", "route", "5m", mysql), agg(selector.StageAggregate, "min:duration_ms", "none", "5m", mysql)), number(2))},
+		{`count_over_time({job="mysql"}[5m]) by (route) - (count_over_time({job="a"}[5m]) by (route) - count_over_time({job="b"}[5m]) by (route))`,
+			binary("-", agg(selector.StageAggregate, "count", "route", "5m", mysql),
+				binary("-", agg(selector.StageAggregate, "count", "route", "5m", selector.Predicate{Field: "job", Op: selector.OpEq, Value: "a"}),
+					agg(selector.StageAggregate, "count", "route", "5m", selector.Predicate{Field: "job", Op: selector.OpEq, Value: "b"})))},
 		{`sort_desc(sum by (trace_id) (count_over_time({job="mysql"} | level="error" [all])) > 0), max_over_time({job="mysql"} | unwrap ts [all]) by (trace_id)`,
 			selector.Query{Where: []selector.Predicate{mysql}, Stage: &selector.Stage{Kind: selector.StageAggregate, GroupBy: "trace_id", Bins: "all",
 				Measures: []selector.MeasureSpec{{Measure: "count", Where: []selector.Predicate{{Field: "level", Op: selector.OpEq, Value: "error"}}}, {Measure: "max:ts", Where: []selector.Predicate{}}},
@@ -112,11 +146,16 @@ func TestParseRejects(t *testing.T) {
 		{`{a="b"} | label_format x=y`, lang.ParseError{Offset: 10, Msg: "the label_format stage is not supported"}},
 		{`{a="b"} | pattern "<_> x"`, lang.ParseError{Offset: 10, Msg: "the pattern stage is not supported"}},
 		{`sum by (a, b) (rate({a="b"}[5m]))`, lang.ParseError{Offset: 9, Msg: "more than one grouping label is not supported"}},
-		{`rate({a="b"}[5m]) / rate({a="c"}[5m])`, lang.ParseError{Offset: 18, Msg: "binary operations between queries are not supported"}},
+		{`rate({a="b"}[5m]) % rate({a="c"}[5m])`, lang.ParseError{Offset: 18, Msg: "the % operator between queries is not supported"}},
+		{`rate({a="b"}[5m]) / rate({a="c"}[1m])`, lang.ParseError{Offset: 0, Msg: "arithmetic needs one range on every side"}},
+		{`rate({a="b"}[5m]) by (x) / rate({a="c"}[5m]) by (y)`, lang.ParseError{Offset: 0, Msg: "arithmetic needs one grouping label on every side"}},
+		{`topk(3, rate({a="b"}[5m]) by (x)) / 2`, lang.ParseError{Offset: 0, Msg: "arithmetic takes range aggregations, alone or summed"}},
+		{`2 * 3`, lang.ParseError{Offset: 0, Msg: "arithmetic needs a metric query on one side"}},
+		{`(rate({a="b"}[5m]) / 2`, lang.ParseError{Offset: 22, Msg: `expected ")", found ""`}},
 		{`{a="b"} | patterns | explain`, lang.ParseError{Offset: 19, Msg: `"|" follows the last stage; stages do not chain`}},
 		{`count_over_time({a="b"} | patterns [5m])`, lang.ParseError{Offset: 26, Msg: "the patterns stage cannot be inside a metric query"}},
 		{`{a>"b"}`, lang.ParseError{Offset: 2, Msg: `expected =, !=, =~ or !~ in a stream selector, found ">"`}},
-		{`avg_over_time({a="b"}[5m])`, lang.ParseError{Offset: 0, Msg: "the avg_over_time function averages a field, which needs an unwrap"}},
+		{`avg_over_time({a="b"}[5m])`, lang.ParseError{Offset: 0, Msg: "the avg_over_time function reads a field's values, which needs an unwrap"}},
 		{`avg_over_time(count_over_time({a="b"}[5m]))`, lang.ParseError{Offset: 0, Msg: "the avg_over_time function cannot roll up an aggregation"}},
 		{`{a=~"("}`, lang.ParseError{Offset: 4, Msg: "invalid regex: error parsing regexp: missing closing ): `(`"}},
 		{`{a="b`, lang.ParseError{Offset: 5, Msg: "literal not terminated"}},

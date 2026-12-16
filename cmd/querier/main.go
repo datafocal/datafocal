@@ -138,6 +138,12 @@ func newServer(cfg QuerierConfig, h http.Handler) *http.Server {
 	mux.Handle("GET /debug/vars", expvar.Handler())
 	// ?gc=1 collects first, so its heap, and /debug/vars after it, hold only what is live.
 	mux.Handle("GET /debug/pprof/heap", pprof.Handler("heap"))
+	if cfg.Profile {
+		// ?seconds=N samples the CPU for N seconds.
+		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+		// ?debug=2 is every goroutine's stack, for what a stuck request waits on.
+		mux.Handle("GET /debug/pprof/goroutine", pprof.Handler("goroutine"))
+	}
 	return &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           mux,

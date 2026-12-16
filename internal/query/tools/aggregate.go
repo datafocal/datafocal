@@ -188,7 +188,7 @@ func (t toolSet) Aggregate(ctx context.Context, req AggregateRequest) (query.Env
 		bins.To = time.UnixMilli(lastBin(res, bins)).Add(bins.Width)
 	}
 	// A ratio or average has no value in a bin without rows, rather than 0.
-	out := having(groupSeries(res, bins, each, ratio || measure.Kind == series.KindAvg || measure.Kind.Sequence()), req.Having)
+	out := having(groupSeries(res, bins, each, ratio || measure.Kind == series.KindAvg || measure.Kind == series.KindDeriv || measure.Kind.Sequence()), req.Having)
 	if req.Rollup != nil {
 		return aggregateEnvelope(snap, roll.bins, roll.apply(out, res.Measures[len(each)-1].Values), res, "", fields), nil
 	}

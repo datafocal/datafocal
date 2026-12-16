@@ -105,6 +105,23 @@ func unaddable(kind string, s *selector.Stage) string {
 	return ""
 }
 
+// shape is the stage a panel draws q as: its own, or for arithmetic its first aggregate's,
+// grouped as any side is, measuring what can't be added up.
+func shape(q selector.Query) *selector.Stage {
+	if q.Binary == nil {
+		return q.Stage
+	}
+	leaves := q.Leaves()
+	st := *leaves[0].Stage
+	st.Measure = "arithmetic"
+	for _, leaf := range leaves {
+		if leaf.Stage.GroupBy != selector.GroupByNone {
+			st.GroupBy = leaf.Stage.GroupBy
+		}
+	}
+	return &st
+}
+
 var variableName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 
 // normalizeView formats each panel's query that parses, leaving compile to reject the rest.
@@ -198,14 +215,17 @@ func (p *Panel) compileQuery(field string, values map[string]string) *Error {
 	if err != nil {
 		return invalid(field, "%v", err)
 	}
-	if !kind.fits(q.Stage) {
+	stage := shape(q)
+	if !kind.fits(stage) {
 		return invalid(field, "%q is not %s, which a %s panel draws", p.Query, kind.want, p.Kind)
 	}
-	if m := unaddable(p.Kind, q.Stage); m != "" {
-		return invalid(field, "%q is not a total over the view's range, which a %s panel draws: a %s over [%s] bins can't be added up; use [all]", p.Query, p.Kind, m, q.Stage.Bins)
+	if m := unaddable(p.Kind, stage); m != "" {
+		return invalid(field, "%q is not a total over the view's range, which a %s panel draws: a %s over [%s] bins can't be added up; use [all]", p.Query, p.Kind, m, stage.Bins)
 	}
-	if q.Where, err = selector.Substitute(q.Where, values); err != nil {
-		return invalid(field, "%q uses an undeclared variable: %v", p.Query, err)
+	for _, leaf := range q.Leaves() {
+		if leaf.Where, err = selector.Substitute(leaf.Where, values); err != nil {
+			return invalid(field, "%q uses an undeclared variable: %v", p.Query, err)
+		}
 	}
 	if text, _ := logqlLang.Format(q); variable.MatchString(text) {
 		return invalid(field, "%q uses a $variable other than as the whole value of an = or != predicate", p.Query)
