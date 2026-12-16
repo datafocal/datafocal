@@ -175,6 +175,9 @@ spec:
     - name: http
       port: {{ .service.port }}
       targetPort: http
+      {{- if and (eq .service.type "NodePort") .service.nodePort }}
+      nodePort: {{ .service.nodePort }}
+      {{- end }}
 {{- if .ingress.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
