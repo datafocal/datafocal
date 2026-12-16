@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -354,10 +353,31 @@ func (q requests) serve(ctx context.Context, held bool, msg string, run func(con
 	return nil
 }
 
+// borrow takes up to n of the slots free now, without waiting for one, and the func that gives
+// them back.
+func (q requests) borrow(n int) (int, func()) {
+	if q.slots == nil {
+		return n, func() {}
+	}
+	got := 0
+	for free := true; free && got < n; {
+		select {
+		case q.slots <- struct{}{}:
+			got++
+		default:
+			free = false
+		}
+	}
+	return got, func() {
+		for range got {
+			<-q.slots
+		}
+	}
+}
+
 // unheld are the routes no slot is held for: /healthz, so a full querier is not restarted for
-// it, a follow, which reads nothing of its own for as long as it streams, and a batch, each of
-// whose calls holds its own.
-var unheld = map[string]bool{"/healthz": true, "/v1/search_logs/follow": true, "/v1/batch": true, "/v1/batch/stream": true}
+// it, and a follow, which reads nothing of its own for as long as it streams.
+var unheld = map[string]bool{"/healthz": true, "/v1/search_logs/follow": true}
 
 // middleware serves each HTTP request as one request, logged with its method, path and status,
 // at error when the server failed it; one refused for want of a slot is answered 429.
@@ -369,12 +389,7 @@ func (q requests) middleware(next http.Handler) http.Handler {
 			if o := outcomeOf(ctx); o.failure == nil && ww.Status() >= http.StatusInternalServerError {
 				o.failure = query.NewAPIError(query.ErrCodeInternal, http.StatusText(ww.Status()))
 			}
-			attrs := []any{"method", r.Method, "path", r.URL.Path, "status", ww.Status()}
-			// A view's panel names itself, so a view's cost groups by panel.
-			if view, panel, ok := strings.Cut(r.Header.Get("X-DataFocal-View"), "/"); ok {
-				attrs = append(attrs, "view", view, "panel", panel)
-			}
-			return attrs
+			return []any{"method", r.Method, "path", r.URL.Path, "status", ww.Status()}
 		})
 		if busy != nil {
 			w.Header().Set("Retry-After", "1")

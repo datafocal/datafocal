@@ -49,7 +49,8 @@ function render(path: string, answer?: Answer) {
 }
 
 const queries = () => (fixtures?.sent ?? []).filter((s) => s.tool === "query");
-const panelCalls = () => (fixtures?.sent ?? []).filter((s) => s.view);
+const panelCalls = () =>
+  (fixtures?.sent ?? []).filter((s) => s.tool === "query" || s.tool === "list_slos");
 const titles = () =>
   [...document.querySelectorAll(".vw-cell h3")].map((h) => h.firstChild?.textContent);
 const click = (name: string) => userEvent.click(page.getByRole("button", { name, exact: true }));
@@ -115,7 +116,7 @@ test("changing a variable rewrites every panel, and its permalink reproduces the
   ).toBe(true);
 });
 
-test("each panel's call names it, and a failed panel leaves the others drawn", async () => {
+test("each panel makes one call, and a failed panel leaves the others drawn", async () => {
   render(`${time}/name=querier`, (tool, req) =>
     tool === "query" && "q" in req && req.q.includes("patterns")
       ? new Error("no patterns today")
@@ -125,11 +126,7 @@ test("each panel's call names it, and a failed panel leaves the others drawn", a
   await expect
     .poll(() => document.querySelectorAll(".vw-cell .panel > :last-child:not(.failure)").length)
     .toBe(5);
-  expect(
-    panelCalls()
-      .map((s) => s.view ?? "")
-      .sort((a, b) => a.localeCompare(b)),
-  ).toEqual([0, 1, 2, 3, 4, 5].map((i) => `querier/${i}`));
+  expect(panelCalls()).toHaveLength(sample.view.panels.length);
 });
 
 test("two panels with the same query make one call", async () => {
@@ -159,22 +156,23 @@ test("a panel below the fold waits to be scrolled to, and one off screen skips a
           ? series
           : undefined,
   );
-  const reads = (i: number) => panelCalls().filter((s) => s.view === `querier/${i}`).length;
-  await expect.poll(() => reads(0)).toBe(1);
-  expect(reads(1)).toBe(0);
+  const reads = (title: string) =>
+    queries().filter((s) => JSON.stringify(s.req).includes(`level=\\"${title}\\"`)).length;
+  await expect.poll(() => reads("Top")).toBe(1);
+  expect(reads("Bottom")).toBe(0);
   document.querySelector(".shell > main")?.scrollTo(0, 1e5);
-  await expect.poll(() => reads(1)).toBe(1);
+  await expect.poll(() => reads("Bottom")).toBe(1);
   document.querySelector(".shell > main")?.scrollTo(0, 0);
   await expect.poll(() => document.querySelectorAll(".vw-cell.stale").length).toBe(0);
   await new Promise((r) => setTimeout(r, 100)); // for the observer to see it leave
   vi.advanceTimersByTime(30_000);
-  await expect.poll(() => reads(0)).toBe(2);
-  expect(reads(1)).toBe(1);
+  await expect.poll(() => reads("Top")).toBe(2);
+  expect(reads("Bottom")).toBe(1);
   await expect
     .poll(() => document.querySelector(".vw-cell.stale h3")?.firstChild?.textContent)
     .toBe("Bottom");
   document.querySelector(".shell > main")?.scrollTo(0, 1e5);
-  await expect.poll(() => reads(1)).toBe(2);
+  await expect.poll(() => reads("Bottom")).toBe(2);
   vi.useRealTimers();
 });
 

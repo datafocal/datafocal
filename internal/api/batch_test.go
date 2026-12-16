@@ -139,7 +139,6 @@ var batchVia = map[string]func(t *testing.T, srv *Server, url string, req BatchR
 // TestBatch drives each batch every way it is sent: the answers come back in request order,
 // each call failing alone, and the work tool computes each distinct call once.
 func TestBatch(t *testing.T) {
-	busy := "busy: the querier is serving as many requests as it may at once"
 	noTool := `invalid_request: batch: no tool %q to call in a batch`
 	tests := []struct {
 		name   string
@@ -148,7 +147,7 @@ func TestBatch(t *testing.T) {
 		want   []string
 		made   int32
 		// outside is the status of a request sent while two calls hold the batch's slots, when
-		// one is sent; which calls got them is a race, so the answers are compared sorted.
+		// one is sent.
 		outside int
 	}{
 		{name: "order kept", calls: []tools.ToolCall{work("c", 0), work("b", 0), work("a", 0)},
@@ -163,8 +162,8 @@ func TestBatch(t *testing.T) {
 			want: []string{"invalid_request: batch: at most 32 calls, got 33"}},
 		{name: "a call over its memory budget fails alone", limits: Limits{MemBudget: 1 << 10}, calls: []tools.ToolCall{work("a", 1<<10), work("b", 2<<10)},
 			want: []string{"a", "too_large: this request read more than it may hold in memory; narrow the time range or the selector"}, made: 2},
-		{name: "past MaxInFlight a call is refused busy", limits: Limits{MaxInFlight: 2}, calls: []tools.ToolCall{work("hold", 0), work("hold", 1), work("hold", 2), work("hold", 3)},
-			want: []string{busy, busy, "hold", "hold"}, made: 2, outside: http.StatusTooManyRequests},
+		{name: "calls past the free slots wait for the batch's", limits: Limits{MaxInFlight: 2}, calls: []tools.ToolCall{work("hold", 0), work("hold", 1), work("hold", 2), work("hold", 3)},
+			want: []string{"hold", "hold", "hold", "hold"}, made: 4, outside: http.StatusTooManyRequests},
 	}
 	for _, tt := range tests {
 		for via, send := range batchVia {
@@ -184,11 +183,7 @@ func TestBatch(t *testing.T) {
 					assert.Equal(t, tt.outside, resp.StatusCode)
 					close(w.release)
 				}
-				got := <-answered
-				if tt.outside != 0 {
-					slices.Sort(got)
-				}
-				assert.Equal(t, tt.want, got)
+				assert.Equal(t, tt.want, <-answered)
 				assert.Equal(t, tt.made, w.made.Load())
 			})
 		}
@@ -228,4 +223,23 @@ func TestBatchStreamsEachCallAsItFinishes(t *testing.T) {
 	got = append(got, next())
 	slices.Sort(got[1:6])
 	assert.Equal(t, []string{"open", "0", "1", "2", "3", "4", "hold"}, got)
+}
+
+// TestBatchWithNoFreeSlotRunsInItsOwn: a batch that finds no slot free besides its own makes its
+// calls one at a time in it, refusing none.
+func TestBatchWithNoFreeSlotRunsInItsOwn(t *testing.T) {
+	w := batchServer(t, Limits{MaxInFlight: 2})
+	w.srv.registry.requests.slots <- struct{}{} // another request's
+	answered := make(chan []string)
+	go func() {
+		answered <- answers(t, batchVia["http"](t, w.srv, w.url, BatchRequest{Calls: []tools.ToolCall{work("hold", 0), work("hold", 1), work("a", 0)}}))
+	}()
+	<-w.entered
+	select {
+	case <-w.entered:
+		t.Fatal("a second call ran beside the first with no slot free")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(w.release)
+	assert.Equal(t, []string{"hold", "hold", "a"}, <-answered)
 }
