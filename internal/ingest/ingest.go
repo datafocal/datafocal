@@ -87,7 +87,11 @@ type Source struct {
 	// Redact names columns hashed before collection; a name also covers every column
 	// flattened from it, as message covers message.content.
 	Redact []string `json:"redact"`
-	skip   []string // paths the glob matches that another source replaces
+	// Labels are columns every record of the source carries unless it has its own, as a
+	// host's region or an app's cluster; a {name} in one is what the path's {name} matched. See
+	// labeler.
+	Labels map[string]string `json:"labels"`
+	skip   []string          // paths the glob matches that another source replaces
 }
 
 const kindCommand = "command"
@@ -103,7 +107,7 @@ func (s Source) paths() ([]string, error) {
 	if s.Kind == kindCommand {
 		return s.Command[:1], nil
 	}
-	paths, err := glob(s.Path)
+	paths, err := glob(s.globPattern())
 	return slices.DeleteFunc(paths, func(p string) bool { return slices.Contains(s.skip, p) }), err
 }
 
@@ -113,6 +117,7 @@ type ingest struct {
 	resolver  identity.Resolver
 	parsers   map[string]logformat.Parser // by path, every file followed
 	redacted  map[string][]string         // by path, its source's Redact
+	labeled   map[string][]segment.Column // by path, its source's Labels and path's placeholders
 	state     storage.Store
 	// offsets holds, per file path, the position just past the last line collected.
 	offsets map[string]tail.Position
@@ -168,14 +173,8 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 		return nil, errors.New("ingest: carried files must not be negative")
 	}
 	for _, src := range cfg.Sources {
-		if !slices.Contains([]string{"", "file", kindCommand}, src.Kind) || src.Kind == kindCommand && len(src.Command) == 0 {
-			return nil, fmt.Errorf("ingest: source kind %q needs a known kind, and a command its argv", src.Kind)
-		}
-		if _, err := logformat.New(src.parse()); err != nil {
-			return nil, fmt.Errorf("ingest: source %s: %w", src.Path, err)
-		}
-		if len(src.Redact) > 0 && cfg.RedactKey == "" {
-			return nil, fmt.Errorf("ingest: source %s: redact needs redact_key", src.Path)
+		if err := src.check(cfg.RedactKey); err != nil {
+			return nil, err
 		}
 	}
 	offsets, err := loadOffsets(cfg.StateDir)
@@ -183,7 +182,25 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 		return nil, err
 	}
 	return &ingest{cfg: cfg, collector: c, resolver: identity.New(cfg.Host), parsers: map[string]logformat.Parser{},
-		redacted: map[string][]string{}, dated: map[string]time.Time{}, state: storage.NewFS(cfg.StateDir), offsets: offsets, pending: map[string][]tail.Position{}}, nil
+		redacted: map[string][]string{}, labeled: map[string][]segment.Column{}, dated: map[string]time.Time{}, state: storage.NewFS(cfg.StateDir), offsets: offsets, pending: map[string][]tail.Position{}}, nil
+}
+
+// check refuses a source of no known kind, a command with no argv, a format logformat can't
+// read, a redaction with no key and labels naming no placeholder of the path.
+func (s Source) check(redactKey string) error {
+	if !slices.Contains([]string{"", "file", kindCommand}, s.Kind) || s.Kind == kindCommand && len(s.Command) == 0 {
+		return fmt.Errorf("ingest: source kind %q needs a known kind, and a command its argv", s.Kind)
+	}
+	if _, err := logformat.New(s.parse()); err != nil {
+		return fmt.Errorf("ingest: source %s: %w", s.Path, err)
+	}
+	if len(s.Redact) > 0 && redactKey == "" {
+		return fmt.Errorf("ingest: source %s: redact needs redact_key", s.Path)
+	}
+	if _, err := s.labeler(); err != nil {
+		return fmt.Errorf("ingest: source %s: %w", s.Path, err)
+	}
+	return nil
 }
 
 // loadSources adds the producer files in cfg.ProducersDir before a source is discovered or a
@@ -363,7 +380,7 @@ func (i *ingest) Drain(ctx context.Context) error {
 		return err
 	}
 	for f := earliest(files); f != nil; f = earliest(files) {
-		if _, err := i.collector.Collect(ctx, i.resolver.Resolve(f.path, i.redact(f.path, i.carryFile(f.path).Carry(f.path, f.next)))); err != nil {
+		if _, err := i.collector.Collect(ctx, i.resolver.Resolve(f.path, i.label(f.path, i.redact(f.path, i.carryFile(f.path).Carry(f.path, f.next))))); err != nil {
 			return fmt.Errorf("ingest: collect %s: %w", f.path, err)
 		}
 		f.advance()
@@ -395,6 +412,7 @@ func (i *ingest) drainFiles(sources []Source) ([]*drained, error) {
 				return nil, err
 			}
 			i.redacted[path] = src.Redact
+			i.labeled[path] = src.columns(path)
 			f := &drained{path: path, lines: slices.Collect(strings.Lines(string(data))), parser: p}
 			f.advance()
 			files = append(files, f)
@@ -482,6 +500,7 @@ func (i *ingest) openFile(ctx context.Context, watcher tail.Watcher, src Source,
 	}
 	i.parsers[path] = p
 	i.redacted[path] = src.Redact
+	i.labeled[path] = src.columns(path)
 	slog.Default().Info("following file", "path", path, "offset", i.offsets[path].Offset)
 	start(path, f)
 	return nil
@@ -636,6 +655,7 @@ func (i *ingest) remove(ctx context.Context, path string) error {
 	}
 	delete(i.parsers, path)
 	delete(i.redacted, path)
+	delete(i.labeled, path)
 	delete(i.dated, path)
 	if i.carrier != nil {
 		i.carrier.Remove(path)
@@ -660,7 +680,7 @@ func (i *ingest) collectRecord(ctx context.Context, path string, record segment.
 	} else {
 		i.dated[path] = record.Timestamp
 	}
-	result, err := i.collector.Collect(ctx, i.resolver.Resolve(path, i.redact(path, record)))
+	result, err := i.collector.Collect(ctx, i.resolver.Resolve(path, i.label(path, i.redact(path, record))))
 	if err != nil {
 		return fmt.Errorf("ingest: collect %s: %w", path, err)
 	}
