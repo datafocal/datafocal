@@ -404,7 +404,10 @@ func (f *Format) cells(line string) []string {
 	r := csv.NewReader(strings.NewReader(line))
 	r.Comma, _ = utf8.DecodeRuneInString(cmp.Or(f.Comma, ","))
 	r.FieldsPerRecord = len(f.Columns)
-	cells, _ := r.Read()
+	cells, err := r.Read()
+	if err != nil {
+		return nil // Read returns a short or long line's cells along with its error
+	}
 	return cells
 }
 

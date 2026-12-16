@@ -105,6 +105,8 @@ func TestParse(t *testing.T) {
 			want: segment.Record{Timestamp: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC), Columns: []segment.Column{
 				{Name: "watts", Type: value.TypeFloat, Value: value.Value{Float: 212.4}}, str("site", "plant 2, hall b"), str("unit", "W")}}},
 		{name: "a csv header gives no record", format: "power", line: "time,watts,site", header: true},
+		{name: "a csv line short of its columns is not read by position", format: "power", line: "time,watts",
+			want: segment.LogRecord(time.Time{}, "", "time,watts", nil)},
 		{name: "a decimal comma", format: "power_eu", line: "2026-10-20T12:00:00Z;212,4",
 			want: segment.Record{Timestamp: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC), Columns: []segment.Column{
 				{Name: "watts", Type: value.TypeFloat, Value: value.Value{Float: 212.4}}}}},
