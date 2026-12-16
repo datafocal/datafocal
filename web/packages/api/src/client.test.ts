@@ -1,5 +1,5 @@
 import { expect, inject, test, vi } from "vitest";
-import { createHttpClient, ToolError } from "./client";
+import { createHttpClient, Gate, ToolError } from "./client";
 
 declare module "vitest" {
   // baseUrl is the Go tool surface vitest.setup.ts starts.
@@ -59,4 +59,23 @@ test("a frame's calls go in one batch stream, and each is asked once", async () 
   expect(a?.data.lines).toHaveLength(2);
   expect(b?.data.lines).toHaveLength(1);
   expect(c).toBe(a);
+});
+
+test("a gate runs at most its n tasks at once, the rest in order", async () => {
+  const gate = new Gate(2);
+  let out = 0;
+  let most = 0;
+  const order: number[] = [];
+  const task = (i: number) => async () => {
+    out++;
+    most = Math.max(most, out);
+    await new Promise((r) => setTimeout(r, 5));
+    order.push(i);
+    out--;
+    return i;
+  };
+  const got = await Promise.all([0, 1, 2, 3, 4].map((i) => gate.run(task(i))));
+  expect(got).toEqual([0, 1, 2, 3, 4]);
+  expect(most).toBe(2);
+  expect(order.slice(2)).toEqual([2, 3, 4]);
 });

@@ -370,10 +370,38 @@ const openMs = 1000;
 
 type Post = (path: string, req: unknown, signal?: AbortSignal, view?: string) => Promise<Response>;
 
+// alone is how many calls sent on their own are out at once, under the querier's default of 8
+// in flight, so a view's panels wait their turn here rather than being refused there.
+const alone = 6;
+
+// Gate lets n tasks run at once and queues the rest in order.
+export class Gate {
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(private readonly n: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active >= this.n) {
+      await new Promise<void>((go) => this.waiting.push(go));
+    } else {
+      this.active++;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
+  }
+}
+
 // HTTP is the transport of the querier's POST /v1/<tool> routes, sending a batch over
 // POST /v1/batch/stream until one fails, and a call refused busy again once after Retry-After.
 class HTTP implements Transport {
   private readonly post: Post;
+  private readonly gate = new Gate(alone);
   private streams = true;
 
   constructor(post: Post) {
@@ -381,8 +409,11 @@ class HTTP implements Transport {
   }
 
   async call(c: Call): Promise<unknown> {
-    const res = await this.post(c.tool, c.req, c.signal, c.view);
-    const body: unknown = await res.json();
+    const { res, body } = await this.gate.run(async () => {
+      const r = await this.post(c.tool, c.req, c.signal, c.view);
+      const body: unknown = await r.json();
+      return { res: r, body };
+    });
     if (!isAPIError(body) || body.code !== "busy") {
       return body;
     }
@@ -439,9 +470,12 @@ class HTTP implements Transport {
     await readEvents(res.body, (data) => onBatch(envelope(JSON.parse(data))));
   }
 
-  private async plain(c: Call): Promise<unknown> {
-    const res = await this.post(c.tool, c.req, c.signal, c.view);
-    return res.json();
+  private plain(c: Call): Promise<unknown> {
+    return this.gate.run(async () => {
+      const res = await this.post(c.tool, c.req, c.signal, c.view);
+      const body: unknown = await res.json();
+      return body;
+    });
   }
 
   // answer is c's answer from its result, asked again alone once a second on when refused busy.
