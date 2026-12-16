@@ -29,9 +29,12 @@ const (
 type QuerierConfig struct {
 	Tenant string `json:"tenant" envconfig:"TENANT"`
 	config.Store
-	Addr     string          `json:"addr" envconfig:"ADDR"`
-	MCPStdio bool            `json:"mcp_stdio" envconfig:"MCP_STDIO"`
-	Summary  SummarySettings `json:"summary"`
+	Addr     string `json:"addr" envconfig:"ADDR"`
+	MCPStdio bool   `json:"mcp_stdio" envconfig:"MCP_STDIO"`
+	// Profile serves /debug/pprof/profile and /debug/pprof/goroutine, for what a slow or
+	// stuck request spends its time on; off, since a CPU profile costs the process while it runs.
+	Profile bool            `json:"profile" envconfig:"PROFILE"`
+	Summary SummarySettings `json:"summary"`
 	// Retention is how long after its last row a segment is read, matching the bucket's
 	// lifecycle rule, and replaces the summary's retention; 0 reads every segment.
 	Retention config.Duration `json:"retention" envconfig:"RETENTION"`

@@ -118,6 +118,16 @@ func RenewMemBudget(ctx context.Context) context.Context {
 	return ctx
 }
 
+// ShareMemBudget is ctx with a budget of its own, an nth of ctx's, for one of n reads run at
+// once. Each read orders its own turns: sharing one budget, two reads' turns interleave, and
+// the oldest of one can wait for room the other holds while that one waits on it.
+func ShareMemBudget(ctx context.Context, n int) context.Context {
+	if b, ok := ctx.Value(memBudgetKey{}).(*memBudget); ok && n > 1 {
+		return WithMemBudget(ctx, max(b.bytes/int64(n), 1))
+	}
+	return ctx
+}
+
 // Turn is ctx for a read whose charges take no more than half the budget until every
 // read that took a turn before it has ended, which end does.
 func Turn(ctx context.Context) (context.Context, func()) {

@@ -199,3 +199,32 @@ func TestChargeMemWaits(t *testing.T) {
 		})
 	}
 }
+
+// TestShareMemBudgetOrdersTurnsApart: a read on its own share takes past half of it while a
+// read on another share holds an earlier turn, where on one shared budget it would wait for
+// that turn to end, and the two reads could each wait on the other.
+func TestShareMemBudgetOrdersTurnsApart(t *testing.T) {
+	ctx := WithMemBudget(context.Background(), 10)
+	a, b := ShareMemBudget(ctx, 2), ShareMemBudget(ctx, 2)
+	readA, endA := Turn(a)
+	defer endA()
+	defer Working(readA)()
+	if err := ChargeMem(readA, 2); err != nil {
+		t.Fatalf("charge 2 of a's 5: %v", err)
+	}
+	readB, endB := Turn(b)
+	defer endB()
+	got := make(chan error, 1)
+	go func() { got <- ChargeMem(readB, 4) }()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Errorf("charge 4 of b's 5: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("b's read waited on a's turn")
+	}
+	if ShareMemBudget(ctx, 1) != ctx {
+		t.Error("a share of one is not the budget itself")
+	}
+}

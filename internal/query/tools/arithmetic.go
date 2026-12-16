@@ -32,12 +32,13 @@ func (t toolSet) arithmetic(ctx context.Context, req QueryRequest, q selector.Qu
 	call := ArithmeticCall{Calls: make([]AggregateRequest, len(leaves))}
 	envs := make([]query.Envelope[AggregateResponse], len(leaves))
 	errs := make([]error, len(leaves))
+	share := query.ShareMemBudget(ctx, len(leaves))
 	var wg sync.WaitGroup
 	for i, leaf := range leaves {
 		st := leaf.Stage
 		call.Calls[i] = AggregateRequest{Selector: selector.Selector{Time: req.Time, Where: leaf.Where}, Measure: st.Measure,
 			GroupBy: st.GroupBy, Bins: st.Bins, Limit: arithmeticLimit, Snapshot: req.Snapshot}
-		wg.Go(func() { envs[i], errs[i] = t.Aggregate(ctx, call.Calls[i]) })
+		wg.Go(func() { envs[i], errs[i] = t.Aggregate(share, call.Calls[i]) })
 	}
 	wg.Wait()
 	call.Selector = call.Calls[0].Selector
