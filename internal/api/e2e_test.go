@@ -608,6 +608,44 @@ func TestSearchLogsFollowOutlivesTheRequestTimeout(t *testing.T) {
 	}
 }
 
+// TestSearchLogsFollowStreamsWhatWhereMatches: search_logs with follow streams, as the
+// follow endpoint does, only the lines its where matches as they land.
+func TestSearchLogsFollowStreamsWhatWhereMatches(t *testing.T) {
+	t.Parallel()
+
+	dir, store, cat := newCorpus(t)
+	_, baseURL := serve(t, dir, store)
+
+	body, err := json.Marshal(tools.SearchRequest{Follow: true, Selector: selector.Selector{
+		Where: []selector.Predicate{{Field: "service", Op: selector.OpEq, Value: "worker"}}}})
+	require.NoError(t, err)
+	resp, err := http.Post(baseURL+"/v1/search_logs", "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+	events := bufio.NewScanner(resp.Body)
+	next := func() []tools.LogLine {
+		for events.Scan() && events.Text() == "" {
+		}
+		var followed query.Envelope[tools.SearchResponse]
+		require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(events.Text(), "data: ")), &followed))
+		require.Equal(t, "tail", followed.Data.Mode, events.Text())
+		return followed.Data.Lines
+	}
+	require.Empty(t, next(), "the event saying the follow is attached")
+
+	seedService(t, store, cat, "api", 5)
+	seedService(t, store, cat, "worker", 3)
+	var got []tools.LogLine
+	for len(got) == 0 {
+		got = next()
+	}
+	require.Len(t, got, 3)
+	for _, l := range got {
+		assert.Equal(t, "worker", l.Service)
+	}
+}
+
 // TestOneNodeSegmentAnswersPerService covers one collector sealing three services into
 // one segment: each tool reads each service's own share of it, and the summary agrees
 // with a scan of the rows.
