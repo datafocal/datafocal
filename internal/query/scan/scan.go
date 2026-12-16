@@ -378,9 +378,13 @@ func (g *rowGroup) release(ctx context.Context) {
 func (g *rowGroup) match(q Query, timed bool) ([]Row, error) {
 	var rows []Row
 	from, to, where := g.serviceRun(q.Where)
+	m, none := g.matcher(where)
+	if none {
+		return nil, nil
+	}
 	for i := from; i < to; i++ {
 		row := Row{Segment: &g.item.Segment, group: g, i: i}
-		if !row.Matches(where) {
+		if !m.matches(row) {
 			continue
 		}
 		if timed {
@@ -395,6 +399,82 @@ func (g *rowGroup) match(q Query, timed bool) ([]Row, error) {
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// groupMatcher is where resolved against one row group: each predicate's column found once,
+// rather than by name for every row, and one the group holds no rows of, or the same value
+// in every row, decided once for the group.
+type groupMatcher struct {
+	leaves []leafMatcher
+	// rest are the predicates matched row by row by name: a group of alternatives, or every
+	// predicate of a group holding a detached row.
+	rest []selector.ParsedPredicate
+}
+
+// leafMatcher is one predicate on one column of a row group's column chunk.
+type leafMatcher struct {
+	p      selector.ParsedPredicate
+	values segment.ColumnChunk
+	list   bool
+	// settled is the column's settled value, which a row past the end of values holds, if
+	// isSettled.
+	settled   []byte
+	isSettled bool
+}
+
+// matcher is where resolved against g, and none when no row of g can match it.
+func (g *rowGroup) matcher(where []selector.ParsedPredicate) (m groupMatcher, none bool) {
+	if g.detached != nil {
+		return groupMatcher{rest: where}, false
+	}
+	m.leaves = make([]leafMatcher, 0, len(where))
+	for _, p := range where {
+		if len(p.Any) > 0 {
+			m.rest = append(m.rest, p)
+			continue
+		}
+		list := g.item != nil && g.item.Footer.ZoneMaps[p.Field].Type.Repeated()
+		settled, isSettled := g.settled[p.Field]
+		l := leafMatcher{p: p, list: list, settled: settled, isSettled: isSettled}
+		if values, read := g.cells[p.Field]; read {
+			l.values = values
+			m.leaves = append(m.leaves, l)
+			continue
+		}
+		// Every row holds the settled value, or none holds the column: one answer for all.
+		if !l.matches(settled, isSettled) {
+			return groupMatcher{}, true
+		}
+	}
+	return m, false
+}
+
+// matches reports whether r satisfies every predicate of m, as Row.Matches does.
+func (m groupMatcher) matches(r Row) bool {
+	for k := range m.leaves {
+		l := &m.leaves[k]
+		v, ok := l.settled, l.isSettled
+		if r.i < l.values.Len() {
+			v = l.values.Text(r.i)
+			ok = v != nil
+		}
+		if !l.matches(v, ok) {
+			return false
+		}
+	}
+	return r.Matches(m.rest)
+}
+
+// matches reports whether a row whose column holds v, if ok, satisfies the predicate.
+func (l leafMatcher) matches(v []byte, ok bool) bool {
+	if l.list && ok {
+		var elems []string
+		if v != nil {
+			_ = json.Unmarshal(v, &elems) // a list cell decodes to a JSON array of strings
+		}
+		return l.p.MatchesList(elems)
+	}
+	return l.p.Matches(bytesString(v), ok)
 }
 
 // serviceRun is the rows [from, to) an equality on service can match, found by binary

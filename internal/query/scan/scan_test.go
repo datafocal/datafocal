@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/datafocal/datafocal/internal/segment"
 	"github.com/datafocal/datafocal/internal/selector"
 	"github.com/datafocal/datafocal/internal/storage"
+	"github.com/datafocal/datafocal/internal/value"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -351,4 +353,109 @@ func TestScanMemBudget(t *testing.T) {
 			assert.Equal(t, query.ErrCodeTooLarge, apiErr.Code)
 		})
 	}
+}
+
+// TestGroupMatcherAgreesWithRowMatches resolves where once for a row group, and decides each
+// row as Row.Matches does by name: a read column, one past its chunk's end, a settled one, an
+// absent one, a settled empty one and a list, alone and in groups of alternatives. A predicate no row of the group
+// can match is found once, for the whole group.
+func TestGroupMatcherAgreesWithRowMatches(t *testing.T) {
+	text := func(vs ...string) segment.ColumnChunk {
+		rows := make([][]byte, len(vs))
+		for i, v := range vs {
+			if v != "-" {
+				rows[i] = []byte(v)
+			}
+		}
+		return segment.TextChunk(rows)
+	}
+	g := &rowGroup{
+		item: &plan.WorkItem{Footer: segment.Footer{ZoneMaps: segment.ZoneMaps{
+			"codes": {Type: value.TypeString | value.TypeRepeated},
+		}}},
+		cells: map[string]segment.ColumnChunk{
+			"level":    text("info", "warn", "error", "warn"),
+			"force_kn": text("9", "41.5", "-", "12"),
+			"codes":    text(`["SPR-207"]`, `["SPR-207","SPR-219"]`, "-", `[]`),
+			"short":    text("a", "b"), // past its end, rows hold the settled value
+		},
+		settled: map[string][]byte{"area": []byte("biw"), "short": []byte("z"), "blank": nil},
+	}
+	p := func(field string, op selector.Op, value string) selector.Predicate {
+		return selector.Predicate{Field: field, Op: op, Value: value}
+	}
+	for _, where := range [][]selector.Predicate{
+		nil,
+		{p("level", selector.OpEq, "warn")},
+		{p("force_kn", selector.OpGt, "10")},
+		{p("force_kn", selector.OpEq, "")},
+		{{Field: "force_kn", Op: selector.OpExists}},
+		{p("codes", selector.OpEq, "SPR-219")},
+		{p("area", selector.OpEq, "biw"), p("level", selector.OpNe, "info")},
+		{p("area", selector.OpEq, "paint")},
+		{p("zone", selector.OpEq, "")},
+		{p("zone", selector.OpEq, "door")},
+		{p("short", selector.OpEq, "z")},
+		{{Field: "blank", Op: selector.OpExists}},
+		{p("blank", selector.OpEq, "")},
+		{{Any: []selector.Predicate{p("level", selector.OpEq, "error"), p("codes", selector.OpEq, "SPR-207")}}},
+	} {
+		parsed := selector.ParsePredicates(where)
+		m, none := g.matcher(parsed)
+		for i := range 4 {
+			row := Row{group: g, i: i}
+			want := row.Matches(parsed)
+			got := !none && m.matches(row)
+			assert.Equal(t, want, got, "%v on row %d", where, i)
+		}
+	}
+}
+
+// BenchmarkMatch is matching a row group of 4096 rows on three predicates, each row by name
+// with Row.Matches, and with the row group's matcher.
+func BenchmarkMatch(b *testing.B) {
+	const n = 4096
+	levels := []string{"debug", "info", "warn", "error"}
+	cells := map[string]segment.ColumnChunk{}
+	for _, col := range []string{"level", "force_kn", "station", "trace_id", "msg", "host", "pod", "span_id"} {
+		rows := make([][]byte, n)
+		for i := range rows {
+			switch col {
+			case "level":
+				rows[i] = []byte(levels[i%len(levels)])
+			case "force_kn":
+				rows[i] = []byte(strconv.Itoa(i % 50))
+			default:
+				rows[i] = []byte(col + "-" + strconv.Itoa(i))
+			}
+		}
+		cells[col] = segment.TextChunk(rows)
+	}
+	g := &rowGroup{
+		item:    &plan.WorkItem{Footer: segment.Footer{ZoneMaps: segment.ZoneMaps{}}},
+		cells:   cells,
+		settled: map[string][]byte{"area": []byte("biw")},
+	}
+	where := selector.ParsePredicates([]selector.Predicate{
+		{Field: "area", Op: selector.OpEq, Value: "biw"},
+		{Field: "level", Op: selector.OpNe, Value: "debug"},
+		{Field: "force_kn", Op: selector.OpGt, Value: "10"},
+	})
+	b.Run("RowMatches", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			for i := range n {
+				_ = Row{group: g, i: i}.Matches(where)
+			}
+		}
+	})
+	b.Run("groupMatcher", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			m, none := g.matcher(where)
+			for i := range n {
+				_ = !none && m.matches(Row{group: g, i: i})
+			}
+		}
+	})
 }
