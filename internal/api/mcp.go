@@ -66,11 +66,11 @@ func NewMCPHandler(reg *Registry, resultTokens int) http.Handler {
 }
 
 // makeMCPToolHandler serves each call as one request, as the HTTP middleware does, since the
-// MCP routes are outside it; a batch holds no slot, each of its calls holding its own.
+// MCP routes are outside it.
 func makeMCPToolHandler(td ToolDef, reg *Registry, budget int) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var result *mcp.CallToolResult
-		busy := reg.requests.serve(ctx, td.Name != batchTool, "mcp tool call", func(ctx context.Context) []any {
+		busy := reg.requests.serve(ctx, true, "mcp tool call", func(ctx context.Context) []any {
 			result = callMCPTool(ctx, reg.answers, td, req, budget)
 			return []any{"tool", td.Name, "session_id", req.Session.ID()}
 		})

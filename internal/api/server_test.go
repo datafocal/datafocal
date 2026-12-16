@@ -87,9 +87,9 @@ func TestServerBindsEachToolToItsMethod(t *testing.T) {
 	}
 }
 
-// TestQueryRequestLogNamesItsPanel: a view panel's query call logs its view, its panel and
-// the names of its variables, never their values.
-func TestQueryRequestLogNamesItsPanel(t *testing.T) {
+// TestQueryRequestLogNamesItsVariables: a query call logs the names of its variables, never
+// their values.
+func TestQueryRequestLogNamesItsVariables(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -101,7 +101,6 @@ func TestQueryRequestLogNamesItsPanel(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/query",
 			strings.NewReader(`{"q":"{service=\"$service\", level=\"$level\"}","vars":{"service":"checkout","level":"*"}}`))
 		require.NoError(t, err)
-		req.Header.Set("X-DataFocal-View", "checkout/2")
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
@@ -112,7 +111,7 @@ func TestQueryRequestLogNamesItsPanel(t *testing.T) {
 	for range 2 {
 		var line map[string]any
 		require.NoError(t, dec.Decode(&line))
-		got := map[string]any{"view": line["view"], "panel": line["panel"], "vars": line["vars"], "vars_all": line["vars_all"]}
-		assert.Equal(t, map[string]any{"view": "checkout", "panel": "2", "vars": []any{"service"}, "vars_all": []any{"level"}}, got, "cache %v", line["cache"])
+		got := map[string]any{"vars": line["vars"], "vars_all": line["vars_all"]}
+		assert.Equal(t, map[string]any{"vars": []any{"service"}, "vars_all": []any{"level"}}, got, "cache %v", line["cache"])
 	}
 }

@@ -163,7 +163,7 @@ function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
 
 export interface ViewPanelProps {
   readonly client: DataFocalClient;
-  readonly view: string; // view/index is the panel's X-DataFocal-View
+  readonly view: string;
   readonly index: number;
   readonly panel: PanelDef;
   readonly time: TimeSpec;
@@ -187,7 +187,6 @@ function useRead(p: ViewPanelProps, shown: boolean) {
   const answer = useAnswer<Drawn>(key, (signal) =>
     read(client, def, req, {
       signal,
-      view: `${p.view}/${p.index}`,
       ...(p.now !== undefined && { now: p.now }),
     }),
   );
