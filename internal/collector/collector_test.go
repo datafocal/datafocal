@@ -196,6 +196,30 @@ func TestCollectFlushesOnMaxRows(t *testing.T) {
 	}
 }
 
+// FlushBytes bounds what the open batch holds in memory: records of three small ints, whose
+// payload is some 40 bytes a row, hold several hundred each in cells and seal long before
+// their payload alone would reach the limit, some 1,500 rows in.
+func TestCollectFlushesOnMemoryNotPayload(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 7, 18, 12, 30, 0, 0, time.UTC)
+	c := newTestCollector(t, storage.NewFS(t.TempDir()), catalog.Fake{}, WithFlushBytes(64<<10))
+	for i := range 300 {
+		r := segment.Record{Timestamp: now.Add(time.Duration(i) * time.Millisecond), Columns: []segment.Column{
+			{Name: "a", Type: value.TypeInt, Value: value.Value{Int: 1}},
+			{Name: "b", Type: value.TypeInt, Value: value.Value{Int: 2}},
+			{Name: "c", Type: value.TypeInt, Value: value.Value{Int: 3}},
+		}}
+		result, err := c.Collect(ctx, r)
+		if err != nil {
+			t.Fatalf("Collect() error = %v", err)
+		}
+		if len(result.Descriptors) > 0 {
+			return
+		}
+	}
+	t.Fatal("300 narrow records, well over 64 KiB in memory, never sealed")
+}
+
 // One collector following thirty containers seals one segment per flush, not thirty.
 func TestFlushSealsEveryServiceIntoOneSegment(t *testing.T) {
 	ctx := context.Background()

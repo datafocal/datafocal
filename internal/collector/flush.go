@@ -31,7 +31,7 @@ func (p FlushPolicy) ShouldFlush(stats segment.Stats, now time.Time) bool {
 	if p.MaxRows > 0 && stats.Rows >= p.MaxRows {
 		return true
 	}
-	if p.MaxBytes > 0 && stats.EstimatedBytes >= p.MaxBytes {
+	if p.MaxBytes > 0 && stats.MemoryBytes >= p.MaxBytes {
 		return true
 	}
 	if p.MaxAge > 0 && now.Sub(stats.CreatedAt) >= p.MaxAge {

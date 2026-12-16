@@ -35,10 +35,15 @@ type Stream struct {
 }
 
 type Stats struct {
-	Rows           int
+	Rows int
+	// EstimatedBytes is the rows' payload, each column's name and canonical text.
 	EstimatedBytes int64
-	CreatedAt      time.Time
-	TimeRange      TimeRange
+	// MemoryBytes is what the open rows hold in memory: the payload and each cell's and
+	// row's fixed cost, many times the payload for narrow values, which a bound on memory
+	// such as the collector's FlushBytes must count.
+	MemoryBytes int64
+	CreatedAt   time.Time
+	TimeRange   TimeRange
 }
 
 type Sealed struct {

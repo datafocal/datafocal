@@ -74,8 +74,8 @@ func WithFlushInterval(interval time.Duration) Option {
 	}
 }
 
-// WithFlushBytes seals on the uncompressed record payload the builder estimates
-// (segment.Stats.EstimatedBytes), which bounds memory rather than the object's size.
+// WithFlushBytes seals once the open batch holds this much in memory
+// (segment.Stats.MemoryBytes), which bounds memory rather than the object's size.
 func WithFlushBytes(bytes int64) Option {
 	return func(cfg *Config) {
 		cfg.FlushBytes = bytes
