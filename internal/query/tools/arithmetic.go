@@ -53,7 +53,7 @@ func (t toolSet) arithmetic(ctx context.Context, req QueryRequest, q selector.Qu
 	}
 	env.Meta.Coverage = 1
 	next := 0
-	env.Data.Series = kept(q.Binary.Keep, evaluate(q, func() side {
+	env.Data.Series = compared(q.Binary.Keep, evaluate(q, func() side {
 		next++
 		m, err := series.ParseMeasure(leaves[next-1].Stage.Measure)
 		return side{series: envs[next-1].Data.Series, additive: err == nil && slices.Contains(additive, m.Kind)}
@@ -185,8 +185,8 @@ func (s source) at(b int) *float64 {
 	return nil
 }
 
-// kept is out with each bin keep refuses emptied and each series it empties dropped.
-func kept(keep *selector.HavingClause, out []Series) []Series {
+// compared is out with each bin keep refuses emptied and each series it empties dropped.
+func compared(keep *selector.HavingClause, out []Series) []Series {
 	if keep == nil {
 		return out
 	}
