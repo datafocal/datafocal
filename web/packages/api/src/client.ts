@@ -61,8 +61,6 @@ export interface CallOptions {
   signal?: AbortSignal;
   // now is the pinned now the call is made against; an answer held from another is asked again.
   now?: number;
-  // view is the saved view's panel making the call, "<name>/<panel index>".
-  view?: string;
 }
 
 // DataFocalClient is the only way a view reaches the backend.
@@ -150,7 +148,6 @@ export interface Call {
   readonly tool: ToolName;
   readonly req: Requests[ToolName];
   readonly now: number | undefined;
-  readonly view?: string | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -223,7 +220,7 @@ class Loader implements DataFocalClient {
       this.held.delete(key);
       this.held.set(key, load);
     } else {
-      load = this.miss(key, { tool, req, now: opts.now, view: opts.view });
+      load = this.miss(key, { tool, req, now: opts.now });
     }
     const env = envelope<Responses[T]>(await this.wait(key, load, opts.signal));
     if ("dry_run" in req && req.dry_run === false) {
@@ -368,10 +365,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // openMs is how long a batch stream may take to open before its calls go alone.
 const openMs = 1000;
 
-type Post = (path: string, req: unknown, signal?: AbortSignal, view?: string) => Promise<Response>;
+type Post = (path: string, req: unknown, signal?: AbortSignal) => Promise<Response>;
 
 // HTTP is the transport of the querier's POST /v1/<tool> routes, sending a batch over
-// POST /v1/batch/stream until one fails, and a call refused busy again once after Retry-After.
+// POST /v1/batch/stream until one fails, and a call or batch refused busy again once after
+// Retry-After.
 class HTTP implements Transport {
   private readonly post: Post;
   private streams = true;
@@ -381,7 +379,7 @@ class HTTP implements Transport {
   }
 
   async call(c: Call): Promise<unknown> {
-    const res = await this.post(c.tool, c.req, c.signal, c.view);
+    const res = await this.post(c.tool, c.req, c.signal);
     const body: unknown = await res.json();
     if (!isAPIError(body) || body.code !== "busy") {
       return body;
@@ -391,8 +389,7 @@ class HTTP implements Transport {
   }
 
   batch(calls: readonly Call[], signal: AbortSignal): Promise<unknown>[] {
-    // A panel's call names its view in a header, which a batch has none of for each call.
-    if (!this.streams || calls.some((c) => c.view)) {
+    if (!this.streams) {
       return calls.map((c) => this.call(c));
     }
     const settles: ((answer: Promise<unknown>) => void)[] = [];
@@ -440,7 +437,7 @@ class HTTP implements Transport {
   }
 
   private async plain(c: Call): Promise<unknown> {
-    const res = await this.post(c.tool, c.req, c.signal, c.view);
+    const res = await this.post(c.tool, c.req, c.signal);
     return res.json();
   }
 
@@ -453,7 +450,7 @@ class HTTP implements Transport {
   }
 
   // stream sends calls in one POST /v1/batch/stream, calling opened once it opens and onResult
-  // with each call's result as it arrives.
+  // with each call's result as it arrives; one refused busy is sent again once after Retry-After.
   private async stream(
     calls: readonly Call[],
     onResult: (r: BatchResult) => void,
@@ -461,7 +458,12 @@ class HTTP implements Transport {
     opened: () => void,
   ): Promise<void> {
     const body = { calls: calls.map((c) => ({ tool: c.tool, args: c.req })) };
-    const res = await this.post("batch/stream", body, signal);
+    let res = await this.post("batch/stream", body, signal);
+    if (res.status === 429) {
+      opened();
+      await sleep(retryAfterMs(res));
+      res = await this.post("batch/stream", body, signal);
+    }
     if (!res.ok || !res.body) {
       throw new Error(`batch stream answered ${res.status}`);
     }
@@ -488,13 +490,34 @@ class HTTP implements Transport {
 // createHttpClient calls the querier's POST /v1/<tool> routes under baseUrl through a loader.
 export function createHttpClient(opts: { baseUrl: string }): DataFocalClient {
   return loader(
-    new HTTP((path, req, signal, view) =>
+    new HTTP((path, req, signal) =>
       fetch(`${opts.baseUrl}/v1/${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(view && { "X-DataFocal-View": view }) },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(req),
         signal: signal ?? null,
       }),
     ),
+  );
+}
+
+// servedTools names the tools the querier at baseUrl serves, from its /v1/describe; none when
+// it cannot be read. A tool registered beside the built-in ones is served only by a querier
+// that registers it, so an extension routes its view only where this names its tool.
+export async function servedTools(baseUrl: string): Promise<string[]> {
+  const res = await fetch(`${baseUrl}/v1/describe`).catch(() => undefined);
+  const body: unknown = res?.ok ? await res.json().catch(() => undefined) : undefined;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("tools" in body) ||
+    !Array.isArray(body.tools)
+  ) {
+    return [];
+  }
+  return body.tools.flatMap((t: unknown) =>
+    typeof t === "object" && t !== null && "name" in t && typeof t.name === "string"
+      ? [t.name]
+      : [],
   );
 }

@@ -12,7 +12,15 @@ export interface Token {
 
 // pipeStages follow a "|"; functions start a metric query.
 const pipeStages = ["json", "logfmt", "unpack", "patterns", "explain", "trace", "unwrap"];
-const functions = ["count_over_time", "rate", "sum", "quantile_over_time", "topk"];
+const functions = [
+  "count_over_time",
+  "rate",
+  "sum",
+  "avg_over_time",
+  "quantile_over_time",
+  "deriv_over_time",
+  "topk",
+];
 const keywords = ["and", "or", "by"];
 
 // lexemes are tried in order at each offset; a word is classified once it is read.

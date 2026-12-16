@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/datafocal/datafocal/internal/selector"
@@ -15,6 +16,7 @@ const (
 	viewAPIVersion = "datafocal/v1"
 	kindView       = "View"
 	panelSLO       = "slo"
+	measureCount   = "count"
 	// columns is the width of a view's grid.
 	columns = 12
 )
@@ -63,13 +65,61 @@ var panelKinds = map[string]struct {
 		return s != nil && s.Kind == selector.StageAggregate && s.Bins != "" && s.Bins != "all"
 	}},
 	"stat": {"an ungrouped aggregate of one measure", func(s *selector.Stage) bool {
-		return s != nil && s.Kind == selector.StageAggregate && s.GroupBy == "" && len(s.Measures) == 0
+		return s != nil && s.Kind == selector.StageAggregate && (s.GroupBy == "" || s.GroupBy == selector.GroupByNone) && len(s.Measures) == 0
 	}},
 	"table": {"a grouped aggregate or top", func(s *selector.Stage) bool {
-		return s != nil && (s.Kind == selector.StageAggregate || s.Kind == selector.StageTop) && s.GroupBy != ""
+		return s != nil && (s.Kind == selector.StageAggregate || s.Kind == selector.StageTop) && s.GroupBy != "" && s.GroupBy != selector.GroupByNone
 	}},
 	"lines":    {"a log query", func(s *selector.Stage) bool { return s == nil }},
 	"patterns": {"a log query with | patterns", func(s *selector.Stage) bool { return s != nil && s.Kind == selector.StagePatterns }},
+}
+
+// totalPanels draw each series as the sum of its bins, which only additive measures' bins
+// add up to.
+var (
+	totalPanels = []string{"table", "stat"}
+	additive    = []string{measureCount, "sum"}
+)
+
+// unaddable is the first measure of a total panel's stage s whose bins can't be added up,
+// or empty when its bins are all or each measure's add up; a rollup's are its own.
+func unaddable(kind string, s *selector.Stage) string {
+	if !slices.Contains(totalPanels, kind) {
+		return ""
+	}
+	if s.Rollup != nil {
+		s = &selector.Stage{Measure: s.Rollup.Measure, Bins: cmp.Or(s.Rollup.Bins, "all")}
+	}
+	if s.Bins == "all" {
+		return ""
+	}
+	measures := []string{s.Measure}
+	for _, m := range s.Measures {
+		measures = append(measures, m.Measure)
+	}
+	for _, m := range measures {
+		if name, _, _ := strings.Cut(m, ":"); m != "" && !slices.Contains(additive, name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// shape is the stage a panel draws q as: its own, or for arithmetic its first aggregate's,
+// grouped as any side is, measuring what can't be added up.
+func shape(q selector.Query) *selector.Stage {
+	if q.Binary == nil {
+		return q.Stage
+	}
+	leaves := q.Leaves()
+	st := *leaves[0].Stage
+	st.Measure = "arithmetic"
+	for _, leaf := range leaves {
+		if leaf.Stage.GroupBy != selector.GroupByNone {
+			st.GroupBy = leaf.Stage.GroupBy
+		}
+	}
+	return &st
 }
 
 var variableName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
@@ -165,11 +215,17 @@ func (p *Panel) compileQuery(field string, values map[string]string) *Error {
 	if err != nil {
 		return invalid(field, "%v", err)
 	}
-	if !kind.fits(q.Stage) {
+	stage := shape(q)
+	if !kind.fits(stage) {
 		return invalid(field, "%q is not %s, which a %s panel draws", p.Query, kind.want, p.Kind)
 	}
-	if q.Where, err = selector.Substitute(q.Where, values); err != nil {
-		return invalid(field, "%q uses an undeclared variable: %v", p.Query, err)
+	if m := unaddable(p.Kind, stage); m != "" {
+		return invalid(field, "%q is not a total over the view's range, which a %s panel draws: a %s over [%s] bins can't be added up; use [all]", p.Query, p.Kind, m, stage.Bins)
+	}
+	for _, leaf := range q.Leaves() {
+		if leaf.Where, err = selector.Substitute(leaf.Where, values); err != nil {
+			return invalid(field, "%q uses an undeclared variable: %v", p.Query, err)
+		}
 	}
 	if text, _ := logqlLang.Format(q); variable.MatchString(text) {
 		return invalid(field, "%q uses a $variable other than as the whole value of an = or != predicate", p.Query)

@@ -60,6 +60,17 @@ type Options struct {
 	// Definitions is the directory of SLO definitions; empty defines none.
 	Definitions string
 	SLO         slo.Config
+	// Extensions add tools beside the built-in ones, each given the built-in tools to
+	// answer from.
+	Extensions []func(tools.Tools) []api.ToolDef
+	// Mounts are handlers served beside the API, each at its pattern.
+	Mounts []Mount
+}
+
+// Mount is a handler at a ServeMux pattern, such as "GET /v1/files/".
+type Mount struct {
+	Pattern string
+	Handler http.Handler
 }
 
 type app struct {
@@ -101,11 +112,19 @@ func Open(opts Options) App {
 	// One MCP handler on both /mcp and /mcp/.
 	srv := api.NewServer(a.tools, api.Limits{MaxInFlight: opts.MaxInFlight, MemBudget: opts.RequestMemBudget})
 	a.registry = srv.Registry()
+	for _, extend := range opts.Extensions {
+		for _, td := range extend(a.tools) {
+			a.registry.Register(td)
+		}
+	}
 	mcpHandler := api.NewMCPHandler(srv.Registry(), opts.MCPResultTokens)
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
 	mux.Handle("/ui/", http.StripPrefix("/ui", web.Handler()))
+	for _, m := range opts.Mounts {
+		mux.Handle(m.Pattern, m.Handler)
+	}
 	mux.Handle("/", srv.Handler())
 	a.handler = mux
 	return a

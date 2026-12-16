@@ -40,13 +40,17 @@ function render(path: string, answer?: Answer) {
       return data instanceof Error ? Promise.reject(data) : data && { data, meta: {} };
     },
   });
-  const routes = [{ path: "/ui/views", view: ViewsView }];
+  const routes = [
+    { path: "/ui/views", view: ViewsView },
+    { path: "/ui/logs", view: () => null },
+  ];
   root = createRoot(document.body.appendChild(document.createElement("div")));
   root.render(createElement(Shell, { routes, client: fixtures }));
 }
 
 const queries = () => (fixtures?.sent ?? []).filter((s) => s.tool === "query");
-const panelCalls = () => (fixtures?.sent ?? []).filter((s) => s.view);
+const panelCalls = () =>
+  (fixtures?.sent ?? []).filter((s) => s.tool === "query" || s.tool === "list_slos");
 const titles = () =>
   [...document.querySelectorAll(".vw-cell h3")].map((h) => h.firstChild?.textContent);
 const click = (name: string) => userEvent.click(page.getByRole("button", { name, exact: true }));
@@ -112,7 +116,7 @@ test("changing a variable rewrites every panel, and its permalink reproduces the
   ).toBe(true);
 });
 
-test("each panel's call names it, and a failed panel leaves the others drawn", async () => {
+test("each panel makes one call, and a failed panel leaves the others drawn", async () => {
   render(`${time}/name=querier`, (tool, req) =>
     tool === "query" && "q" in req && req.q.includes("patterns")
       ? new Error("no patterns today")
@@ -122,11 +126,7 @@ test("each panel's call names it, and a failed panel leaves the others drawn", a
   await expect
     .poll(() => document.querySelectorAll(".vw-cell .panel > :last-child:not(.failure)").length)
     .toBe(5);
-  expect(
-    panelCalls()
-      .map((s) => s.view ?? "")
-      .sort((a, b) => a.localeCompare(b)),
-  ).toEqual([0, 1, 2, 3, 4, 5].map((i) => `querier/${i}`));
+  expect(panelCalls()).toHaveLength(sample.view.panels.length);
 });
 
 test("two panels with the same query make one call", async () => {
@@ -156,22 +156,23 @@ test("a panel below the fold waits to be scrolled to, and one off screen skips a
           ? series
           : undefined,
   );
-  const reads = (i: number) => panelCalls().filter((s) => s.view === `querier/${i}`).length;
-  await expect.poll(() => reads(0)).toBe(1);
-  expect(reads(1)).toBe(0);
+  const reads = (title: string) =>
+    queries().filter((s) => JSON.stringify(s.req).includes(`level=\\"${title}\\"`)).length;
+  await expect.poll(() => reads("Top")).toBe(1);
+  expect(reads("Bottom")).toBe(0);
   document.querySelector(".shell > main")?.scrollTo(0, 1e5);
-  await expect.poll(() => reads(1)).toBe(1);
+  await expect.poll(() => reads("Bottom")).toBe(1);
   document.querySelector(".shell > main")?.scrollTo(0, 0);
   await expect.poll(() => document.querySelectorAll(".vw-cell.stale").length).toBe(0);
   await new Promise((r) => setTimeout(r, 100)); // for the observer to see it leave
   vi.advanceTimersByTime(30_000);
-  await expect.poll(() => reads(0)).toBe(2);
-  expect(reads(1)).toBe(1);
+  await expect.poll(() => reads("Top")).toBe(2);
+  expect(reads("Bottom")).toBe(1);
   await expect
     .poll(() => document.querySelector(".vw-cell.stale h3")?.firstChild?.textContent)
     .toBe("Bottom");
   document.querySelector(".shell > main")?.scrollTo(0, 1e5);
-  await expect.poll(() => reads(1)).toBe(2);
+  await expect.poll(() => reads("Bottom")).toBe(2);
   vi.useRealTimers();
 });
 
@@ -224,6 +225,40 @@ test("a timeseries brush narrows the range, and a pick opens a Moment", async ()
   await expect.element(page.getByLabelText("Focus")).toBeVisible();
 });
 
+test("a lines panel shows each line's time and level, and a line opens in Logs on it", async () => {
+  const p = sample.view.panels[5] ?? {};
+  const line = {
+    timestamp: "2026-07-27T10:15:30.25Z",
+    level: "error",
+    message: "upstream timed out",
+  };
+  const lines = [
+    { ...line, pattern_id: "p1", segment: "s1", row: 41 },
+    { ...line, message: "no place", pattern_id: "p2", row: 0 },
+  ];
+  const answer = {
+    canonical: "q",
+    call: { tool: "search_logs", args: {} },
+    result: { mode: "lines", lines },
+  };
+  render(`${time}/name=querier/var-path=*`, (tool) =>
+    tool === "get_view" ? withPanels(p) : tool === "query" ? answer : undefined,
+  );
+  await expect.element(page.getByRole("table", { name: "Failures" })).toBeVisible();
+  const text = (sel: string) => [...document.querySelectorAll(sel)].map((c) => c.textContent);
+  expect(text(".vw-cell th")).toEqual(["Time", "Level", "Message"]);
+  expect(text(".vw-cell tbody td")).toEqual([
+    ...["10:15:30.250", "error", "upstream timed out"],
+    ...["10:15:30.250", "error", "no place"],
+  ]);
+  expect(document.querySelectorAll(".vw-cell tbody button")).toHaveLength(1);
+  await click("upstream timed out");
+  await expect.poll(() => decodeURIComponent(location.pathname)).toContain("/ui/logs/");
+  expect(decodeURIComponent(location.pathname)).toContain(
+    '/query=q/focus={"segment":"s1","row":41}/time=2026-07-27T10:10:30.250Z,2026-07-27T10:20:30.250Z',
+  );
+});
+
 test.each([
   ["a Logs query", '{service="gateway"} |~ "timeout"', "lines"],
   ["an AI view chart", "sum by (model) (sum_over_time({} | unwrap cost_usd [1h]))", "timeseries"],
@@ -233,4 +268,35 @@ test.each([
   const last = page.getByRole("group", { name: `Panel ${sample.view.panels.length + 1}` });
   await expect.element(last.getByLabelText("Query")).toHaveValue(query);
   await expect.element(last.getByLabelText("Kind")).toHaveValue(kind);
+});
+
+test("a panel expands to fill the window, runs an edited query, and closes back to the view", async () => {
+  const p = {
+    title: "Requests",
+    kind: "timeseries",
+    query: '{service="querier"}',
+    grid: { x: 0, y: 0, w: 4, h: 3 },
+  };
+  render(`${time}/name=querier`, (tool, req) => {
+    if (tool === "get_view") {
+      return withPanels(p);
+    }
+    return tool === "query" && "q" in req ? chart(req.q) : undefined;
+  });
+  await expect.poll(titles).toEqual(["Requests"]);
+  await userEvent.click(page.getByRole("button", { name: "Requests actions" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Expand" }));
+  await expect.poll(() => decodeURIComponent(location.pathname)).toContain("/panel=0");
+  const query = page.getByRole("textbox", { name: "Query" });
+  await expect.element(query).toHaveValue('{service="querier"}');
+  await userEvent.fill(query, '{service="querier", level="error"}');
+  await click("Run");
+  await expect
+    .poll(() => queries().some((s) => JSON.stringify(s.req).includes('level=\\"error\\"')))
+    .toBe(true);
+  // The view itself is unchanged: Close draws its saved panel again.
+  await click("Close");
+  await expect.poll(() => decodeURIComponent(location.pathname)).not.toContain("/panel=");
+  await expect.poll(titles).toEqual(["Requests"]);
+  expect(document.querySelector("textarea")).toBeNull();
 });

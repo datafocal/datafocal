@@ -2,6 +2,16 @@
 {{- $fullname := include "datafocal.fullname" . -}}
 {{- $openshift := include "datafocal.openshift" . -}}
 {{- with .Values.collector }}
+{{- $producersConfigMap := .producers.existingConfigMap | default (and .producers.files (printf "%s-producers" $fullname)) }}
+{{- if and .producers.files (not .producers.existingConfigMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-producers
+  labels: {{- include "datafocal.labels" $ | nindent 4 }}
+data: {{- toYaml .producers.files | nindent 2 }}
+---
+{{- end }}
 {{- include "datafocal.serviceAccount" (list $ "collector" .serviceAccount) }}
 # One collector per node, shipping every container's log. Its saved offsets live on the
 # node, so a replaced pod resumes where the last one flushed.
@@ -53,6 +63,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            {{- if $producersConfigMap }}
+            - name: DATAFOCAL_INGEST_PRODUCERSDIR
+              value: /etc/datafocal/producers
+            {{- end }}
             {{- include "datafocal.extraEnv" .env | nindent 12 }}
           {{- include "datafocal.envFrom" $ | nindent 10 }}
           resources: {{- toYaml .resources | nindent 12 }}
@@ -76,6 +90,11 @@ spec:
             - name: cgroup
               mountPath: /sys/fs/cgroup
               readOnly: true
+            {{- if $producersConfigMap }}
+            - name: producers
+              mountPath: /etc/datafocal/producers
+              readOnly: true
+            {{- end }}
             {{- with .extraVolumeMounts }}
             {{- tpl (toYaml .) $ | nindent 12 }}
             {{- end }}
@@ -97,6 +116,11 @@ spec:
         - name: cgroup
           hostPath:
             path: /sys/fs/cgroup
+        {{- if $producersConfigMap }}
+        - name: producers
+          configMap:
+            name: {{ $producersConfigMap }}
+        {{- end }}
         {{- with .extraVolumes }}
         {{- tpl (toYaml .) $ | nindent 8 }}
         {{- end }}

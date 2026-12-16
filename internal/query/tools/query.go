@@ -48,8 +48,10 @@ func (t toolSet) Query(ctx context.Context, req QueryRequest) (query.Envelope[Qu
 	if err != nil {
 		return query.Envelope[QueryResponse]{}, query.Invalidf("query: %s: %v", name, err)
 	}
-	if q.Where, err = selector.Substitute(q.Where, req.Vars); err != nil {
-		return query.Envelope[QueryResponse]{}, query.Invalidf("query: %v", err)
+	for _, leaf := range q.Leaves() {
+		if leaf.Where, err = selector.Substitute(leaf.Where, req.Vars); err != nil {
+			return query.Envelope[QueryResponse]{}, query.Invalidf("query: %v", err)
+		}
 	}
 	canonical, err := language.Format(q)
 	if err != nil {
@@ -59,6 +61,10 @@ func (t toolSet) Query(ctx context.Context, req QueryRequest) (query.Envelope[Qu
 }
 
 func (t toolSet) runQuery(ctx context.Context, req QueryRequest, q selector.Query, canonical string) (query.Envelope[QueryResponse], error) {
+	if q.Binary != nil {
+		call, env, err := t.arithmetic(ctx, req, q)
+		return called(canonical, "arithmetic", call, env, err)
+	}
 	sel := selector.Selector{Time: req.Time, Where: q.Where}
 	stage := selector.Stage{}
 	if q.Stage != nil {

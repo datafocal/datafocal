@@ -2,6 +2,7 @@ package logql
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -26,7 +27,18 @@ var (
 
 // Format prints the leading run of predicates a stream selector can hold inside it, and
 // each later one as its own filter, so the predicates parse back in order.
-func (logql) Format(q selector.Query) (string, error) {
+func (l logql) Format(q selector.Query) (string, error) {
+	switch {
+	case q.Binary != nil && q.Binary.Keep != nil:
+		b := *q.Binary
+		b.Keep = nil
+		text, err := l.formatBinary(b)
+		return text + " " + opText[q.Binary.Keep.Op] + " " + strconv.FormatFloat(q.Binary.Keep.Value, 'g', -1, 64), err
+	case q.Binary != nil:
+		return l.formatBinary(*q.Binary)
+	case q.Number != nil:
+		return strconv.FormatFloat(*q.Number, 'g', -1, 64), nil
+	}
 	log, err := formatLog(q.Where)
 	if err != nil || q.Stage == nil {
 		return log, err
@@ -131,9 +143,14 @@ func formatValue(p selector.Predicate) string {
 	return strconv.Quote(p.Value)
 }
 
-// formatAggregation prints a count, rate or sum summed by its group, and any other
-// measure grouped after it, as Loki groups an unwrapped range aggregation.
+// formatAggregation prints a count, rate or sum summed by its group, any other measure
+// grouped after it, as Loki groups an unwrapped range aggregation, and one total as a sum.
 func formatAggregation(log string, st selector.Stage) (string, error) {
+	if st.GroupBy == selector.GroupByNone {
+		st.GroupBy = ""
+		agg, err := formatAggregation(log, st)
+		return "sum(" + agg + ")", err
+	}
 	name, field, _ := strings.Cut(st.Measure, ":")
 	if st.OrdinalOf != "" {
 		log += " | ordinal by (" + st.OrdinalOf + ")"
@@ -153,11 +170,14 @@ func formatAggregation(log string, st selector.Stage) (string, error) {
 		}
 		return groupedAfter(agg, st.GroupBy), nil
 	}
-	percent, err := strconv.ParseFloat(strings.TrimPrefix(name, quantilePrefix), 64)
-	if err != nil || !strings.HasPrefix(name, quantilePrefix) {
+	digits, quantile := strings.CutPrefix(name, quantilePrefix)
+	n, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || !quantile {
 		return "", fmt.Errorf("logql has no measure %q", st.Measure)
 	}
-	agg := fmt.Sprintf("quantile_over_time(%s, %s [%s])", strconv.FormatFloat(percent/100, 'f', -1, 64), log, st.Bins)
+	// The measure's digits are the quantile's fraction, as series.ParseMeasure reads them.
+	q := float64(n) / math.Pow10(len(digits))
+	agg := fmt.Sprintf("quantile_over_time(%s, %s [%s])", strconv.FormatFloat(q, 'f', -1, 64), log, st.Bins)
 	return groupedAfter(agg, st.GroupBy), nil
 }
 
@@ -211,4 +231,24 @@ func groupedAfter(agg, group string) string {
 		return agg
 	}
 	return agg + " by (" + group + ")"
+}
+
+// formatBinary prints b's sides with the parentheses its operators' precedence needs: a
+// looser left side, and a right side as loose or looser, since operators apply left to right.
+func (l logql) formatBinary(b selector.Binary) (string, error) {
+	left, err := l.Format(b.Left)
+	if err != nil {
+		return "", err
+	}
+	right, err := l.Format(b.Right)
+	if err != nil {
+		return "", err
+	}
+	if b.Left.Binary != nil && precedence[b.Left.Binary.Op] < precedence[b.Op] {
+		left = "(" + left + ")"
+	}
+	if b.Right.Binary != nil && precedence[b.Right.Binary.Op] <= precedence[b.Op] {
+		right = "(" + right + ")"
+	}
+	return left + " " + b.Op + " " + right, nil
 }

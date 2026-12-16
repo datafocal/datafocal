@@ -1,0 +1,8 @@
+{
+  "formats": [
+    {"name": "meter", "match": "^meter count=(?P<count>\\S+) ratio=(?P<ratio>\\S+) host=(?P<host>\\S+)$"},
+    {"name": "renamed", "syntax": "json", "require": "\"took\"", "fields": {"latency": ["took"], "app": ["unit~.service"]}},
+    {"name": "power", "syntax": "csv", "columns": ["time", "watts", "site"], "set": {"site": "plant 1", "unit": "W"}},
+    {"name": "power_eu", "syntax": "csv", "comma": ";", "decimal": ",", "columns": ["time", "watts"]}
+  ]
+}

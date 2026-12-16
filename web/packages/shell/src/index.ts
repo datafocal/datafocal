@@ -35,7 +35,12 @@ export {
   type Baseline,
   baselineRange,
   type Destination,
+  type Extension,
+  extend,
+  type FieldAction,
+  fieldActions,
   navigate,
+  navigateTo,
   resolve,
   type Route,
   type TimeRange,
@@ -53,8 +58,14 @@ export interface ShellProps {
   readonly client: DataFocalClient;
 }
 
-// views is the rail, in the order keys 1–7 select.
-const views: readonly { id: View; label: string; icon: string }[] = [
+interface RailEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: string;
+}
+
+// views are the built-in views on the rail, after the routes' own.
+const views: readonly (RailEntry & { id: View })[] = [
   {
     id: "ai",
     label: "AI systems",
@@ -149,30 +160,48 @@ const typing = (t: EventTarget | null) =>
   t instanceof HTMLTextAreaElement ||
   t instanceof HTMLSelectElement;
 
-// useKeys binds Esc to closing the drawer and 1–7 to the views, while no field has focus.
-function useKeys(closeDrawer: () => void): void {
+// railOf is the rail, in the order keys 1–9 select: each route's own entry, then the built-in
+// views, of those routed and not hidden.
+function railOf(routes: readonly Route[]): RailEntry[] {
+  const own = routes.flatMap((r) =>
+    r.rail ? [{ id: r.path.slice(r.path.lastIndexOf("/") + 1), ...r.rail }] : [],
+  );
+  return [...own, ...views].filter((v) => {
+    const route = routeFor(v.id);
+    return route && !route.hidden;
+  });
+}
+
+// useKeys binds Esc to closing the drawer and 1–9 to the rail's views, while no field has focus.
+function useKeys(rail: readonly RailEntry[], closeDrawer: () => void): void {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
-      const view = views[Number(e.key) - 1];
+      const view = /^[1-9]$/.test(e.key) ? rail[Number(e.key) - 1] : undefined;
       if (e.key === "Escape") {
         closeDrawer();
-      } else if (view && routeFor(view.id)) {
+      } else if (view) {
         show(view.id);
       }
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [closeDrawer]);
+  }, [rail, closeDrawer]);
 }
 
-function Rail({ current }: { current: Route | undefined }): ReactElement {
+function Rail({
+  rail,
+  current,
+}: {
+  rail: readonly RailEntry[];
+  current: Route | undefined;
+}): ReactElement {
   return createElement(
     "nav",
     { className: "rail", "aria-label": "Views" },
-    views.map((v, i) => {
+    rail.map((v, i) => {
       const route = routeFor(v.id);
       return (
         route &&
@@ -267,19 +296,20 @@ function usePanel(route: Route | undefined) {
 // route's on any other path), and the evidence drawer or Focus.
 export function Shell({ routes, client }: ShellProps): ReactElement {
   mount(routes);
+  const rail = useMemo(() => railOf(routes), [routes]);
   const { route } = useLocation();
   const { evidence, focused, focus, context } = usePanel(route);
   const [seen] = useState(() => ({ snapshot: "" }));
   const pinned = useMemo(() => pinning(client, seen), [client, seen]);
   const closeDrawer = useCallback(() => focus(null), [focus]);
-  useKeys(closeDrawer);
+  useKeys(rail, closeDrawer);
   return createElement(
     Context.Provider,
     { value: context },
     createElement(
       "div",
       { className: "shell" },
-      createElement(Rail, { current: route }),
+      createElement(Rail, { rail, current: route }),
       createElement(TopBar, { seen, client: pinned }),
       createElement(
         "main",

@@ -2,6 +2,7 @@ import type { FieldStat, LogLine } from "@datafocal/api";
 import {
   around,
   type Destination,
+  fieldActions,
   pivotsOf,
   type Subject,
   traceable,
@@ -174,6 +175,9 @@ export function fieldNode(
       button(tools, "⇢", `The trace ${item.field} = this gathers`, () =>
         acts.open({ view: "trace", field: item.field, traceId: item.raw }),
       ).className = "trace";
+    }
+    for (const a of fieldActions(item.field)) {
+      button(tools, "⇢", a.title, () => a.open(item.raw)).className = "trace";
     }
   }
   return row;

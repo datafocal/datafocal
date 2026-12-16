@@ -24,7 +24,7 @@ import (
 type SearchRequest struct {
 	Selector selector.Selector `json:"selector"`
 	Limit    int               `json:"limit,omitempty"`
-	Follow   bool              `json:"follow,omitempty"`
+	Follow   bool              `json:"follow,omitempty" jsonschema:"over HTTP, stream the lines where matches as they land, as SSE"`
 	Snapshot string            `json:"snapshot,omitempty"`
 	Around   *LineRef          `json:"around,omitempty"`
 	// MaxScanSegments is aggregate's bound of the same name.
@@ -62,6 +62,8 @@ type LogLine struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 	Segment    string            `json:"segment,omitempty"`
 	Row        int               `json:"row"`
+	// lists is a tailed line's list attributes as their elements, for a follow to match.
+	lists map[string][]string
 }
 
 // SearchResponse is the wire response, wrapped in query.Envelope[SearchResponse].
@@ -81,6 +83,10 @@ type SearchResponse struct {
 func (t toolSet) SearchLogs(ctx context.Context, req SearchRequest) (query.Envelope[SearchResponse], error) {
 	var zero query.Envelope[SearchResponse]
 
+	if req.Follow {
+		// Over HTTP a follow is routed to the stream before it gets here.
+		return zero, query.Invalidf("search_logs: follow streams the live tail, which only HTTP can carry: POST /v1/search_logs/follow")
+	}
 	sel, err := validateSelector(ctx, "search_logs", req.Selector)
 	if err != nil {
 		return zero, err
@@ -564,12 +570,20 @@ func (t toolSet) anchorSegment(ctx context.Context, snap snapshot, ref LineRef) 
 	return descs[i], nil
 }
 
-// FollowSearch streams the querier's live tail, an event with no lines once attached and then
-// every log line as it lands in time order, until ctx is done; req is not read, since the tail
-// is all logs.
-func (t toolSet) FollowSearch(ctx context.Context, _ SearchRequest, emit func(query.Envelope[SearchResponse]) error) error {
+// FollowSearch streams the querier's live tail: an event with no lines once attached and
+// every keepAlive, and the lines req's where matches as they land, in time order, until ctx
+// is done. The tail is always now, so req's time is not read.
+func (t toolSet) FollowSearch(ctx context.Context, req SearchRequest, emit func(query.Envelope[SearchResponse]) error) error {
+	where, err := followWhere(req.Selector.Where)
+	if err != nil {
+		return err
+	}
 	return t.tail.follow(ctx, func(lines []LogLine) error {
-		resp := SearchResponse{Mode: "tail", Lines: lines}
+		matched := kept(lines, where)
+		if len(lines) > 0 && len(matched) == 0 {
+			return nil // a batch of only others' lines; the keepAlive still comes
+		}
+		resp := SearchResponse{Mode: "tail", Lines: matched}
 		return emit(query.Envelope[SearchResponse]{Data: resp, Meta: query.Meta{Coverage: 1.0, Tokens: query.EstimateTokens(resp)}})
 	})
 }

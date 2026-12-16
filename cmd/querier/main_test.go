@@ -140,6 +140,22 @@ func TestServerServesDebugVars(t *testing.T) {
 	assert.Equal(t, http.StatusTeapot, other.Code)
 }
 
+// TestServerProfilesWhenAsked: the CPU profile and goroutine stacks are served only with
+// Profile set, and otherwise fall through to the handler.
+func TestServerProfilesWhenAsked(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		cfg := DefaultQuerierConfig()
+		cfg.Profile = on
+		srv := newServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
+		want := map[bool]int{false: http.StatusTeapot, true: http.StatusOK}[on]
+		for _, path := range []string{"/debug/pprof/goroutine?debug=2", "/debug/pprof/profile?seconds=1"} {
+			rec := httptest.NewRecorder()
+			srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			assert.Equal(t, want, rec.Code, "profile %v: %s", on, path)
+		}
+	}
+}
+
 // TestServerTakesTheConfiguredTimeouts: the server the querier starts sets the configured
 // timeouts, and its deployment hands it the memory limit it keeps the heap under.
 func TestServerTakesTheConfiguredTimeouts(t *testing.T) {

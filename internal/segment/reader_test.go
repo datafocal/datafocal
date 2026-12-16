@@ -289,6 +289,51 @@ func TestFooterCacheHoldsDecodedChunks(t *testing.T) {
 	assert.Equal(t, int64(4), gets.Load(), "a chunk read for some rows is not kept")
 }
 
+// TestFooterCacheSharesStagedChunksWithinARequest: the calls of one request, as a batch's, read a
+// chunk one of them read whole with no GET of their own, charged as a hit; one read for some
+// rows is not shared.
+func TestFooterCacheSharesStagedChunksWithinARequest(t *testing.T) {
+	sealed, _ := buildTestSegment(t, 600)
+	obj, err := sealed.Encode()
+	require.NoError(t, err)
+	var gets atomic.Int64
+	cache := NewFooterCache(storage.Fake{
+		GetSuffixFn: func(_ string, n int64) ([]byte, error) { return obj[max(0, int64(len(obj))-n):], nil },
+		GetRangeFn: func(_ string, off, n int64) ([]byte, error) {
+			gets.Add(1)
+			return obj[off : off+n], nil
+		},
+	})
+	loc := ObjectLocation{Key: "seg"}
+	footer, _, err := cache.Footer(context.Background(), loc)
+	require.NoError(t, err)
+
+	batch, done := CacheChunksAfter(context.Background())
+	defer done()
+	call := func() (context.Context, *query.Call) {
+		ctx, _ := CacheChunksAfter(batch)
+		return query.WithCall(ctx)
+	}
+	first, _ := call()
+	read, _, err := cache.Columns(first, loc, footer, 0, nil, "service")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), gets.Load())
+
+	second, counted := call()
+	again, cost, err := cache.Columns(second, loc, footer, 0, nil, "service")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), gets.Load(), "another call of the request reads what the first read")
+	assert.Zero(t, cost.GETs)
+	assert.Equal(t, int64(1), counted.ChunksHit.Load())
+	assert.Equal(t, read["service"].Rows(), again["service"].Rows())
+
+	_, _, err = cache.Columns(first, loc, footer, 0, []int{1}, "level")
+	require.NoError(t, err)
+	_, _, err = cache.Columns(second, loc, footer, 0, []int{1}, "level")
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), gets.Load(), "a chunk read for some rows is not shared")
+}
+
 // awaited is a context that says when it is first waited on.
 type awaited struct {
 	context.Context

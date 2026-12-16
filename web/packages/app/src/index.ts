@@ -6,7 +6,7 @@ import {
   type DataFocalClient,
   type KeyedAnswer,
 } from "@datafocal/api";
-import { Shell } from "@datafocal/shell";
+import { type Extension, extend, type Route, Shell } from "@datafocal/shell";
 
 // delays are the milliseconds each tool's fixture answer takes, as ?delays=tool:ms,…, which the
 // perf scenarios set.
@@ -36,7 +36,7 @@ async function createClient(): Promise<DataFocalClient> {
 
 // Each view loads on first visit, so its code stays out of the app shell's bundle budget.
 // The first is home: Logs, which with no query tails every service's lines.
-const routes = [
+const routes: Route[] = [
   {
     path: "/ui/logs",
     view: lazy(async () => ({ default: (await import("@datafocal/view-logs")).LogsView })),
@@ -70,8 +70,21 @@ const routes = [
   },
 ];
 
+// withExtensions is routes with those of each workspace package that has a src/extension.ts
+// exporting an Extension, a build carrying views of its own; this repository has none.
+async function withExtensions(): Promise<Route[]> {
+  const found = import.meta.glob<Extension>("../../*/src/extension.ts", { import: "extension" });
+  let all = routes;
+  for (const load of Object.values(found)) {
+    all = extend(all, await (await load()).routes());
+  }
+  return all;
+}
+
 const root = document.getElementById("root");
 if (!root) {
   throw new Error("index.html has no #root element");
 }
-createRoot(root).render(createElement(Shell, { routes, client: await createClient() }));
+createRoot(root).render(
+  createElement(Shell, { routes: await withExtensions(), client: await createClient() }),
+);

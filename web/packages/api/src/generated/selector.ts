@@ -47,12 +47,25 @@ export interface Resolved {
 export interface Query {
   where: Predicate[];
   stage?: Stage;
+  binary?: Binary;
+  number?: number /* float64 */;
 }
+export interface Binary {
+  op: string;
+  left: Query;
+  right: Query;
+  keep?: HavingClause;
+}
+export const OpAdd = "+";
+export const OpSub = "-";
+export const OpMul = "*";
+export const OpDiv = "/";
 export const StagePatterns = "patterns";
 export const StageAggregate = "aggregate";
 export const StageTop = "top";
 export const StageExplain = "explain";
 export const StageTrace = "trace";
+export const GroupByNone = "none";
 export interface Stage {
   kind: string;
   measure?: string;

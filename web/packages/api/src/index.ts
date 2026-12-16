@@ -4,6 +4,7 @@ export {
   type DataFocalClient,
   type Requests,
   type Responses,
+  servedTools,
   ToolError,
   type ToolName,
 } from "./client";

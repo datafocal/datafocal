@@ -11,6 +11,31 @@ export interface Route {
   readonly view: ComponentType<ViewProps>;
   // keep are the view's own params a navigation within it carries, as the shell's are.
   readonly keep?: readonly string[];
+  // rail puts a view the shell does not know on the rail, before the built-in ones.
+  readonly rail?: { readonly label: string; readonly icon: string };
+  // hidden keeps the view off the rail and its key, as a route standing in for another.
+  readonly hidden?: boolean;
+  // actions are what a line's field can open in this view, wherever lines are shown.
+  readonly actions?: readonly FieldAction[];
+}
+
+// FieldAction opens a field's value somewhere: a line's detail shows it as a button on that
+// field, titled title.
+export interface FieldAction {
+  readonly field: string;
+  readonly title: string;
+  readonly open: (value: string) => void;
+}
+
+// Extension is a package's routes for the app to mount beside the built-in ones; a route at a
+// built-in's path replaces it.
+export interface Extension {
+  readonly routes: () => Promise<readonly Route[]>;
+}
+
+// extend is base with extra's routes first, each in place of base's route at its path.
+export function extend(base: readonly Route[], extra: readonly Route[]): Route[] {
+  return [...extra, ...base.filter((r) => !extra.some((e) => e.path === r.path))];
 }
 
 export type View = "ai" | "logs" | "graph" | "trace" | "resources" | "slos" | "views";
@@ -55,13 +80,15 @@ export type Destination =
       group?: string;
       query?: string;
     }
-  // name opens a saved view, or its builder; vars are var-<name> segments; query is a panel to add.
+  // name opens a saved view, or its builder; vars are var-<name> segments; query is a panel to add;
+  // panel, a panel's index, opens that panel alone, filling the window.
   | {
       view: "views";
       name?: string;
       mode?: "edit" | "new" | "import";
       vars?: Readonly<Record<string, string>>;
       query?: string;
+      panel?: string;
     }
   | {
       view: "ai";
@@ -130,7 +157,7 @@ export function mount(r: readonly Route[]): void {
   routes = r;
 }
 
-export function routeFor(view: View): Route | undefined {
+export function routeFor(view: string): Route | undefined {
   return routes.find((r) => r.path.endsWith(`/${view}`));
 }
 
@@ -186,12 +213,23 @@ export function navigate(to: Destination): void {
   open(view, params);
 }
 
+// navigateTo opens the view a route names, as navigate does, with its params: for a view the
+// shell does not know, which no Destination names.
+export function navigateTo(view: string, params: Readonly<Record<string, string>>): void {
+  open(view, { ...params });
+}
+
+// fieldActions are the mounted routes' actions on field.
+export function fieldActions(field: string): FieldAction[] {
+  return routes.flatMap((r) => r.actions ?? []).filter((a) => a.field === field);
+}
+
 // show switches to a view with nothing selected.
-export function show(view: View): void {
+export function show(view: string): void {
   open(view, {});
 }
 
-function open(view: View, params: Record<string, string>): void {
+function open(view: string, params: Record<string, string>): void {
   const route = routeFor(view);
   if (!route) {
     throw new Error(`no route for the ${view} view`);

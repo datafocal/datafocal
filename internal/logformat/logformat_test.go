@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,11 +13,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/datafocal/datafocal/internal/producers"
 	"github.com/datafocal/datafocal/internal/segment"
 	"github.com/datafocal/datafocal/internal/value"
 )
 
 var updateGolden = flag.Bool("update", false, "update golden files")
+
+func init() {
+	producers.Add(os.DirFS("testdata/producers"))
+}
 
 func str(name, s string) segment.Column {
 	return segment.Column{Name: name, Type: value.TypeString, Value: value.Value{String: s}}
@@ -37,6 +43,7 @@ func TestParse(t *testing.T) {
 	for _, tc := range []struct {
 		name, format, line string
 		want               segment.Record
+		header             bool // the line gives no record
 	}{
 		{name: "json keeps types and flattens objects", format: "json",
 			line: `{"level":"error","msg":"db timeout","latency_ms":120,"ok":false,"ratio":0.5,"user":{"id":"u1"},"tags":["a",1],"codes":[200,404],"gone":null}`,
@@ -89,12 +96,26 @@ func TestParse(t *testing.T) {
 				{Name: "memory_working_set", Type: value.TypeInt, Value: value.Value{Int: 4096}},
 				{Name: "fs_summary.fs_usage", Type: value.TypeInt, Value: value.Value{Int: 7}},
 			}}},
+		{name: "a regexp's captures are numbers, but a canonical name's text", format: "meter", line: "meter count=12 ratio=0.25 host=42",
+			want: segment.Record{Columns: []segment.Column{{Name: "count", Type: value.TypeInt, Value: value.Value{Int: 12}},
+				{Name: "ratio", Type: value.TypeFloat, Value: value.Value{Float: 0.25}}, str("host", "42")}}},
+		{name: "a renamed json number stays a number, and a ~suffix rename strips a string", format: "renamed", line: `{"took":212.4,"unit":"cart.service"}`,
+			want: segment.Record{Columns: []segment.Column{{Name: "latency", Type: value.TypeFloat, Value: value.Value{Float: 212.4}}, str("app", "cart")}}},
+		{name: "csv names cells by position, its own column winning over set's", format: "power", line: `2026-10-20T12:00:00Z,212.4,"plant 2, hall b"`,
+			want: segment.Record{Timestamp: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC), Columns: []segment.Column{
+				{Name: "watts", Type: value.TypeFloat, Value: value.Value{Float: 212.4}}, str("site", "plant 2, hall b"), str("unit", "W")}}},
+		{name: "a csv header gives no record", format: "power", line: "time,watts,site", header: true},
+		{name: "a csv line short of its columns is not read by position", format: "power", line: "time,watts",
+			want: segment.LogRecord(time.Time{}, "", "time,watts", nil)},
+		{name: "a decimal comma", format: "power_eu", line: "2026-10-20T12:00:00Z;212,4",
+			want: segment.Record{Timestamp: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC), Columns: []segment.Column{
+				{Name: "watts", Type: value.TypeFloat, Value: value.Value{Float: 212.4}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := New(Config{Format: tc.format})
 			require.NoError(t, err)
 			got, ok := p.Parse(tc.line)
-			assert.True(t, ok)
+			assert.Equal(t, !tc.header, ok)
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -154,8 +175,26 @@ func TestAutoParsesEachLine(t *testing.T) {
 		{`{"msg":"a"}`, segment.Record{Columns: []segment.Column{str("message", "a")}}},
 		{"level=info msg=b", segment.Record{Columns: []segment.Column{str("level", "info"), str("message", "b")}}},
 		{`{"msg":"d"}`, segment.Record{Columns: []segment.Column{str("message", "d")}}},
+		{"2026-10-20T12:00:00Z,212.4,plant", segment.LogRecord(time.Time{}, "", "2026-10-20T12:00:00Z,212.4,plant", nil)}, // csv with no require is not tried
 	} {
 		assert.Equal(t, tc.want, parseOne(t, p, tc.line), tc.line)
+	}
+}
+
+// A producer directory with a bad format fails New, and is left out again once the test
+// removes it.
+func TestBadFormatIsAnError(t *testing.T) {
+	for _, tc := range []struct{ name, format string }{
+		{"a regexp that does not compile", `{"name":"broken","match":"(unclosed"}`},
+		{"csv without columns", `{"name":"broken","syntax":"csv"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.json"), []byte(`{"formats":[`+tc.format+`]}`), 0o644))
+			producers.Add(os.DirFS(dir))
+			_, err := New(Config{Format: "plain"})
+			assert.ErrorContains(t, err, "log format broken")
+		})
 	}
 }
 

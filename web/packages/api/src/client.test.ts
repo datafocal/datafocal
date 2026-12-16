@@ -1,5 +1,5 @@
 import { expect, inject, test, vi } from "vitest";
-import { createHttpClient, ToolError } from "./client";
+import { createHttpClient, servedTools, ToolError } from "./client";
 
 declare module "vitest" {
   // baseUrl is the Go tool surface vitest.setup.ts starts.
@@ -59,4 +59,36 @@ test("a frame's calls go in one batch stream, and each is asked once", async () 
   expect(a?.data.lines).toHaveLength(2);
   expect(b?.data.lines).toHaveLength(1);
   expect(c).toBe(a);
+});
+
+test("a batch refused busy is sent again once, still as one batch", async () => {
+  const fetches = vi.spyOn(globalThis, "fetch");
+  fetches.mockClear();
+  fetches.mockResolvedValueOnce(
+    new Response("{}", { status: 429, headers: { "Retry-After": "0" } }),
+  );
+  const batched = createHttpClient({ baseUrl: inject("baseUrl") });
+  const req = { selector: { time: incident }, limit: 2 };
+  const [a, b] = await Promise.all([
+    batched.call("search_logs", req),
+    batched.call("search_logs", { ...req, limit: 1 }),
+  ]);
+  expect(
+    fetches.mock.calls.map(([url]) =>
+      (typeof url === "string" ? url : "").replace(/^.*\/v1\//, ""),
+    ),
+  ).toEqual(["batch/stream", "batch/stream"]);
+  expect(a.data.lines).toHaveLength(2);
+  expect(b.data.lines).toHaveLength(1);
+});
+
+test("servedTools names the querier's tools, and none where it cannot be read", async () => {
+  for (const [baseUrl, has, size] of [
+    [inject("baseUrl"), true, true],
+    ["http://127.0.0.1:9", false, false],
+  ] as const) {
+    const tools = await servedTools(baseUrl);
+    expect(tools.includes("search_logs")).toBe(has);
+    expect(tools.length > 0).toBe(size);
+  }
 });

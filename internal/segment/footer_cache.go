@@ -160,9 +160,14 @@ func (c *footerCache) fill(ctx context.Context, loc ObjectLocation) (Footer, Cos
 func (c *footerCache) Columns(ctx context.Context, loc ObjectLocation, footer Footer, rowGroup int, rows []int, cols ...string) (map[string]ColumnChunk, Cost, error) {
 	out := make(map[string]ColumnChunk, len(cols))
 	call := query.CallOf(ctx)
+	stage, _ := ctx.Value(chunkStageKey{}).(*chunkStage)
 	var missing []string
 	for _, col := range cols {
-		chunk, ok := c.chunks.Get(chunkKey{loc.Key, rowGroup, col})
+		key := chunkKey{loc.Key, rowGroup, col}
+		chunk, ok := c.chunks.Get(key)
+		if !ok {
+			chunk, ok = stage.shared(key)
+		}
 		if !ok {
 			missing = append(missing, col)
 			continue
@@ -190,7 +195,6 @@ func (c *footerCache) Columns(ctx context.Context, loc ObjectLocation, footer Fo
 	}
 	call.ChunksRead.Add(int64(len(read)))
 	c.chunkReads.Add(int64(len(read)))
-	stage, _ := ctx.Value(chunkStageKey{}).(*chunkStage)
 	for col, chunk := range read {
 		out[col] = chunk
 		if stage != nil && rows == nil {
@@ -272,12 +276,25 @@ func (c *footerCache) ChunkCache() query.CacheStats {
 
 type chunkStageKey struct{}
 
-// chunkStage is the chunks a request read whole, for the cache once it ends.
+// chunkStage is the chunks a request read whole, for the cache once it ends, and when the
+// request makes several calls, for each of them at once.
 type chunkStage struct {
 	mu     sync.Mutex
 	cache  *footerCache
 	chunks map[chunkKey]ColumnChunk
 	bytes  int64
+	share  bool
+}
+
+// shared is the chunk at key a call of the stage's request read whole, when it makes several.
+func (s *chunkStage) shared(key chunkKey) (ColumnChunk, bool) {
+	if s == nil {
+		return ColumnChunk{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chunk, ok := s.chunks[key]
+	return chunk, ok && s.share
 }
 
 func (s *chunkStage) add(cache *footerCache, key chunkKey, chunk ColumnChunk) {
@@ -290,8 +307,15 @@ func (s *chunkStage) add(cache *footerCache, key chunkKey, chunk ColumnChunk) {
 }
 
 // CacheChunksAfter returns ctx, under which a caching Reader stages the chunks it reads whole,
-// and done, which caches them.
+// and done, which caches them. Under a ctx already staging, as a batch's call is, the chunks go
+// to that stage, and each call under it reads a chunk another read whole from what that one read.
 func CacheChunksAfter(ctx context.Context) (_ context.Context, done func()) {
+	if outer, ok := ctx.Value(chunkStageKey{}).(*chunkStage); ok {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		outer.share = true
+		return ctx, func() {}
+	}
 	stage := &chunkStage{chunks: map[chunkKey]ColumnChunk{}}
 	return context.WithValue(ctx, chunkStageKey{}, stage), func() {
 		stage.mu.Lock()

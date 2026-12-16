@@ -55,11 +55,25 @@ spec:
     query: count_over_time({service="$service", level!="$level"} [1h])
   - grid:
       h: 2
+      w: 3
+      x: 0
+      "y": 4
+    kind: stat
+    query: sum(count_over_time({service="a"} [all]))
+  - grid:
+      h: 2
       w: 9
       x: 3
       "y": 4
     kind: table
     query: topk(5, sum by (path) (count_over_time({service="$service"} [1h])))
+  - grid:
+      h: 2
+      w: 9
+      x: 3
+      "y": 4
+    kind: table
+    query: max_over_time({service="$service"} | unwrap duration_ms [all]) by (path)
   - grid:
       h: 6
       w: 6

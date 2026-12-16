@@ -11,8 +11,18 @@ import {
   type Series,
   type TimeSpec,
 } from "@datafocal/api";
-import { navigate, useFocus, useSnapshot, useTimeRange } from "@datafocal/shell";
-import { Card, Chart, Failure, lineText, Menu, Panel, useAnswer, useLast } from "@datafocal/ui";
+import { around, navigate, useFocus, useSnapshot, useTimeRange } from "@datafocal/shell";
+import {
+  Card,
+  Chart,
+  clock,
+  Failure,
+  lineText,
+  Menu,
+  Panel,
+  useAnswer,
+  useLast,
+} from "@datafocal/ui";
 import { createElement, type ReactElement, type ReactNode, useEffect, useState } from "react";
 
 type PanelDef = GetViewResponse["view"]["panels"][number];
@@ -104,6 +114,24 @@ export const table = (label: string, rows: ReactNode[][], head?: string[]): Reac
         ),
       );
 
+// lineRow is a lines panel's row: a line's time, level and text, which opens the line in Logs
+// on the panel's query, around its time, when the line says where it is.
+function lineRow(l: LogLine, query: string): ReactNode[] {
+  const text = lineText(l);
+  if (!l.segment) {
+    return [clock(l.timestamp), l.level, text];
+  }
+  const { from, to } = around(Date.parse(l.timestamp));
+  const focus = { segment: l.segment, row: l.row };
+  const open = () => navigate({ view: "logs", query, focus, time: `${from},${to}` });
+  const link = createElement(
+    "button",
+    { type: "button", className: "vw-open", onClick: open },
+    text,
+  );
+  return [clock(l.timestamp), l.level, link];
+}
+
 // draw is the panel's answer drawn as its kind draws it.
 function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
   if (!("canonical" in d)) {
@@ -126,7 +154,8 @@ function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
     lines: () =>
       table(
         p.title,
-        listed<LogLine>(d.result, "lines").map((l) => [lineText(l)]),
+        listed<LogLine>(d.result, "lines").map((l) => lineRow(l, d.canonical)),
+        ["Time", "Level", "Message"],
       ),
   };
   return kinds[p.kind]?.();
@@ -134,7 +163,7 @@ function draw(p: PanelDef, d: Drawn, width: number): ReactNode {
 
 export interface ViewPanelProps {
   readonly client: DataFocalClient;
-  readonly view: string; // view/index is the panel's X-DataFocal-View
+  readonly view: string;
   readonly index: number;
   readonly panel: PanelDef;
   readonly time: TimeSpec;
@@ -142,6 +171,8 @@ export interface ViewPanelProps {
   readonly now: number | undefined;
   // vars are the variables' values, undefined until each has one.
   readonly vars: Readonly<Record<string, string>> | undefined;
+  // expanded is set for the panel drawn alone, filling the window, which has no Expand item.
+  readonly expanded?: boolean;
 }
 
 // useRead asks once shown, and again on a change while shown; until then the panel is stale.
@@ -156,7 +187,6 @@ function useRead(p: ViewPanelProps, shown: boolean) {
   const answer = useAnswer<Drawn>(key, (signal) =>
     read(client, def, req, {
       signal,
-      view: `${p.view}/${p.index}`,
       ...(p.now !== undefined && { now: p.now }),
     }),
   );
@@ -193,14 +223,18 @@ async function read(
 
 // ViewPanel is one panel, read once it is within a screen of the view and again on a change
 // while it is, keeping its last answer; one off screen is stale until it comes back. Its menu
-// opens its query in Logs, with the variables substituted, or the view's builder.
+// expands it to fill the window, opens its query in Logs, with the variables substituted, or
+// opens the view's builder.
 export function ViewPanel(p: ViewPanelProps): ReactNode {
   const { panel: def } = p;
   const { ref, on, width = p.panel.grid.w * column } = useCell(def.grid);
   const { answer, stale, asked } = useRead(p, on);
   const last = useLast(answer);
   const logs = last && "canonical" in last ? last.canonical : undefined;
+  const expand = () =>
+    navigate({ view: "views", name: p.view, panel: String(p.index), vars: p.vars ?? {} });
   const items = [
+    ...(p.expanded ? [] : [{ label: "Expand", run: expand }]),
     ...(logs
       ? [{ label: "Open in Logs", run: () => navigate({ view: "logs", query: logs }) }]
       : []),

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"time"
+	"unsafe"
 
 	"github.com/datafocal/datafocal/internal/value"
 )
@@ -62,8 +63,16 @@ func (b *Builder) Append(record Record, parsed ParsedPattern) error {
 	return nil
 }
 
+// cellCost and rowCost are a cell's and a row's timestamp's fixed size in memory.
+const (
+	cellCost = int64(unsafe.Sizeof(cell{}))
+	rowCost  = int64(unsafe.Sizeof(time.Time{}))
+)
+
 func (b *Builder) Stats() Stats {
-	return b.stats
+	s := b.stats
+	s.MemoryBytes = s.EstimatedBytes + int64(b.rows.cells)*cellCost + int64(len(b.rows.ts))*rowCost
+	return s
 }
 
 // Seal is idempotent, so a batch whose flush failed can be sealed again.
@@ -100,6 +109,7 @@ func (b *Builder) descriptor(zm ZoneMaps, services []string) Descriptor {
 type table struct {
 	ts      []time.Time
 	cols    map[string][]cell
+	cells   int // across cols, for the memory they hold
 	scratch []byte
 }
 
@@ -136,7 +146,9 @@ func (t *table) set(col Column) int64 {
 	if n := len(cells); n > 0 && cells[n-1].row == row {
 		size -= t.estimate(col.Name, cells[n-1])
 		cells = cells[:n-1]
+		t.cells--
 	}
+	t.cells++
 	c := cell{row: row, typ: col.Type, val: col.Value}
 	t.cols[col.Name] = append(cells, c)
 	return int64(size + t.estimate(col.Name, c))

@@ -35,8 +35,13 @@ export interface ChartProps {
 
 const palette: readonly ColorToken[] = ["--cat-1", "--cat-3", "--cat-2", "--cat-4", "--cat-5"];
 
+// rounded prints a value to two places, or three significant figures under one, as a reading
+// is shown rather than as the float it was computed as.
+const rounded = (v: number): string =>
+  String(Math.abs(v) >= 1 || v === 0 ? Math.round(v * 100) / 100 : Number(v.toPrecision(3)));
+
 const printed = (a: Axis | undefined) => (v: number | null) =>
-  v === null ? "—" : (a?.format?.(v) ?? String(v));
+  v === null ? "—" : (a?.format?.(v) ?? rounded(v));
 
 // tickFont is the axes' values, measured to fit a value axis to its widest one.
 const tickFont = "11px ui-monospace, SFMono-Regular, Menlo, monospace";

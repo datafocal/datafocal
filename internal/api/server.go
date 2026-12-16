@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -42,9 +43,37 @@ func (s *Server) Registry() *Registry { return s.registry }
 // SSE follow and batch endpoints as extra routes on the same mux, past the request
 // timeout that would cut every stream at 30s.
 func (s *Server) Handler() http.Handler {
-	return s.registry.HTTPHandlerWith(s.handleHealthz, func(r chi.Router) {
-		r.Post("/v1/search_logs/follow", s.handleSearchFollow)
+	return followed(s.registry.HTTPHandlerWith(s.handleHealthz, func(r chi.Router) {
+		r.Post(followPath, s.handleSearchFollow)
 		r.Post("/v1/batch/stream", s.handleBatchStream)
+	}))
+}
+
+const followPath = "/v1/search_logs/follow"
+
+// followed routes a search_logs request asking to follow to the follow stream, so it is
+// served as one: past the request timeout, and holding no slot for as long as it streams.
+func followed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/search_logs" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		_ = r.Body.Close()
+		if err != nil {
+			writeRegistryError(w, r, http.StatusBadRequest,
+				query.NewAPIError(query.ErrCodeInvalidRequest, "read request: "+err.Error()))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var req struct {
+			Follow bool `json:"follow"`
+		}
+		if json.Unmarshal(raw, &req) == nil && req.Follow {
+			r.URL.Path = followPath
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -54,7 +83,8 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-// handleSearchFollow handles POST /v1/search_logs/follow, streaming the live tail as SSE
+// handleSearchFollow handles POST /v1/search_logs/follow, and POST /v1/search_logs with
+// follow, streaming the lines of the live tail the request's where matches as SSE
 // for as long as the client stays connected.
 func (s *Server) handleSearchFollow(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
@@ -194,7 +224,7 @@ const overviewDoc = "Show what is running and what is unhealthy in one call: one
 
 var overviewSchema = inferSchema[tools.OverviewRequest]()
 
-const aggregateDoc = "Aggregate a measure (count|rate|p50|p95|p99|distinct:<field>|sum:<field>|first:<field>|last:<field>|min:<field>|max:<field>|max_run:<field>|changes:<field>, where a sum, quantile, min or max may take len(<field>) or bytes(<field>) as its field) over a time range, grouped by service, pattern_id, or a field such as a session or user id, with bins=all for one bin over the whole window. Returns a page of series, one per group, in a query.Envelope. Each series is columns on the bins: start (the first bin's start in unix ms, or with ordinal_of its first position), step (the bin width), and one entry per bin in values, baselines (the EWMA baseline to 4 significant digits) and labels; with measures, measure_values and measure_labels hold one array per measure in request order. Bin i starts at start + i*step; null marks a bin with no value, such as a ratio's 0/0."
+const aggregateDoc = "Aggregate a measure (count|rate|p50|p95|p99|distinct:<field>|sum:<field>|avg:<field>|first:<field>|last:<field>|min:<field>|max:<field>|max_run:<field>|changes:<field>, where a sum, quantile, min or max may take len(<field>) or bytes(<field>) as its field) over a time range, grouped by service, pattern_id, or a field such as a session or user id, with bins=all for one bin over the whole window. Returns a page of series, one per group, in a query.Envelope. Each series is columns on the bins: start (the first bin's start in unix ms, or with ordinal_of its first position), step (the bin width), and one entry per bin in values, baselines (the EWMA baseline to 4 significant digits) and labels; with measures, measure_values and measure_labels hold one array per measure in request order. Bin i starts at start + i*step; null marks a bin with no value, such as a ratio's 0/0."
 
 // aggregateSchema is the JSON Schema describing AggregateRequest. It is served
 // verbatim by /v1/describe and used as the MCP tool's InputSchema. It is
@@ -202,7 +232,7 @@ const aggregateDoc = "Aggregate a measure (count|rate|p50|p95|p99|distinct:<fiel
 // its handler unmarshals into.
 var aggregateSchema = inferSchema[tools.AggregateRequest]()
 
-const searchDoc = "Search logs for the lines a selector matches, newest first, with every column each line has. An exact equality on an id such as trace_id, request_id or user_id needs no time range; any other selector needs one, and refuses with scan_too_large past max_scan_segments. around returns the lines of a line's producer (its service, namespace, pod and container) either side of it, in time order. POST /v1/search_logs/follow streams every log line as it lands, in time order, as SSE; it ignores the selector."
+const searchDoc = "Search logs for the lines a selector matches, newest first, with every column each line has. An exact equality on an id such as trace_id, request_id or user_id needs no time range; any other selector needs one, and refuses with scan_too_large past max_scan_segments. around returns the lines of a line's producer (its service, namespace, pod and container) either side of it, in time order. Over HTTP, follow (or POST /v1/search_logs/follow) streams the lines where matches as they land, in time order, as SSE; the tail is always now, so it reads no time range. A call that is not HTTP cannot stream, and follow refuses."
 
 // searchSchema is generated from SearchRequest (see schema.go). It is served
 // verbatim by /v1/describe and used as the MCP tool's InputSchema. It cannot
@@ -225,7 +255,7 @@ var listPatternsSchema = inferSchema[tools.PatternsRequest](
 	setEnum("sort", tools.PatternSortModes),
 )
 
-const queryDoc = "Run a LogQL query, with vars giving the value of each \"$name\" an = or != predicate's value names, and return the tool call it made: a log query searches, `| patterns` lists patterns, `| explain` explains the filtered rows against the rest of the window, `| trace` reconstructs the trace an id selects, and count_over_time, rate, sum_over_time or quantile_over_time aggregate, ranked by topk. `| json`, `| logfmt` and `| unpack` do nothing, since every format is parsed at ingest. Returns the canonical query, the call, and the called tool's data and meta; line_format, label_format, more than one grouping label and binary operations are refused with the offset of the construct."
+const queryDoc = "Run a LogQL query, with vars giving the value of each \"$name\" an = or != predicate's value names, and return the tool call it made: a log query searches, `| patterns` lists patterns, `| explain` explains the filtered rows against the rest of the window, `| trace` reconstructs the trace an id selects, and count_over_time, rate, sum_over_time, avg_over_time or quantile_over_time aggregate, ranked by topk; +, -, * and / combine two aggregates of one range, or one and a number, bin by bin, matching series by the group both are by, where a side of one total applies to each group and a group a count or sum lacks is zero (tool arithmetic). `| json`, `| logfmt` and `| unpack` do nothing, since every format is parsed at ingest. Returns the canonical query, the call, and the called tool's data and meta; line_format, label_format, more than one grouping label and the other binary operators are refused with the offset of the construct."
 
 var querySchema = inferSchema[tools.QueryRequest]()
 

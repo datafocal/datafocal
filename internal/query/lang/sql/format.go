@@ -2,6 +2,7 @@ package sql
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,6 +16,9 @@ var opText = map[selector.Op]string{
 }
 
 func (sql) Format(q selector.Query) (string, error) {
+	if q.Binary != nil || q.Number != nil {
+		return "", errors.New("sql has no arithmetic between queries")
+	}
 	where, err := formatWhere(q.Where)
 	if err != nil || q.Stage == nil {
 		return "SELECT * FROM " + table + where, err
@@ -31,11 +35,12 @@ func (sql) Format(q selector.Query) (string, error) {
 	return formatAggregate(st, where), nil
 }
 
-// formatAggregate prints an aggregate or top stage over the printed where clause.
+// formatAggregate prints an aggregate or top stage over the printed where clause, one
+// total as an ungrouped SELECT.
 func formatAggregate(st selector.Stage, where string) string {
 	measure := formatMeasure(st.Measure)
 	columns, groups := measure, []string{}
-	if st.GroupBy != "" {
+	if st.GroupBy != "" && st.GroupBy != selector.GroupByNone {
 		columns, groups = st.GroupBy+", "+measure, append(groups, st.GroupBy)
 	}
 	if st.Bins != "all" {

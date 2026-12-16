@@ -4,7 +4,9 @@ package logformat
 
 import (
 	"cmp"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -27,7 +28,7 @@ import (
 
 // Parser turns lines into records; a line that does not parse is kept whole as its message.
 type Parser interface {
-	Parse(line string) (segment.Record, bool) // false while every line read is held
+	Parse(line string) (segment.Record, bool) // false while every line read is held, or for a csv header
 	// ParseAll is every record line closes: a record per element of a batch its joined
 	// body holds, as an OTLP export writes, or Parse's.
 	ParseAll(line string) []segment.Record
@@ -57,7 +58,7 @@ const formatAuto = "auto"
 type Format struct {
 	Name    string              `json:"name"`
 	Match   string              `json:"match,omitempty"`   // a regexp whose named groups are the columns
-	Syntax  string              `json:"syntax,omitempty"`  // "json" or "logfmt", for a format with no match
+	Syntax  string              `json:"syntax,omitempty"`  // "json", "logfmt" or "csv", for a format with no match
 	Require string              `json:"require,omitempty"` // a substring the line must hold, checked first
 	Fields  map[string][]string `json:"fields,omitempty"`  // a canonical name's source columns, the first present winning
 	Levels  map[string]string   `json:"levels,omitempty"`  // a level column's own words, or a severity's number
@@ -65,8 +66,13 @@ type Format struct {
 	Layout  string              `json:"layout,omitempty"`  // a time layout read in the local zone, given a year when it has none
 	Bytes   bool                `json:"bytes,omitempty"`   // a JSON list of bytes is the string they encode
 	Params  string              `json:"params,omitempty"`  // a column of [id name="value"...] elements, each param a column id.name
+	Columns []string            `json:"columns,omitempty"` // csv: each cell's column, by position
+	Comma   string              `json:"comma,omitempty"`   // csv: the separator, "," when empty
+	Decimal string              `json:"decimal,omitempty"` // "," reads 212,4 as 212.4
+	Set     map[string]string   `json:"set,omitempty"`     // constant string columns each record gains
 	match   *regexp.Regexp
-	sources map[string]bool // the column names Fields lists, set as formats load
+	set     []segment.Column // Set's columns, sorted by name
+	sources map[string]bool  // the column names Fields lists, set as formats load
 }
 
 // The canonical names besides segment's level, message, host and service, and the syntaxes.
@@ -77,6 +83,7 @@ const (
 	fieldPID      = "pid"
 	syntaxJSON    = "json"
 	syntaxLogfmt  = "logfmt"
+	syntaxCSV     = "csv"
 )
 
 // defaultFields are json's and logfmt's canonical columns.
@@ -92,22 +99,19 @@ var (
 )
 
 // formats are the declarable formats in the order auto tries them: those internal/producers
-// declares with a match or a require, then json and logfmt; loaded at their first use, so a
-// test's producer files count.
-var formats = sync.OnceValue(loadFormats)
+// declares with a match or a require, then json and logfmt; loaded at their first use after
+// the last producer directory is added.
+var formats = producers.Cached(loadFormats)
 
-func loadFormats() []*Format {
-	all := append(producers.Section[*Format]("formats"), jsonFormat, logfmtFormat)
+func loadFormats() ([]*Format, error) {
+	all, err := producers.Section[*Format]("formats")
+	if err != nil {
+		return nil, err
+	}
+	all = append(all, jsonFormat, logfmtFormat)
 	for _, f := range all {
-		if f.Match != "" {
-			f.match = regexp.MustCompile(f.Match)
-		}
-		f.sources = map[string]bool{}
-		for _, sources := range f.Fields {
-			for _, source := range sources {
-				name, _, _ := strings.Cut(source, "~")
-				f.sources[name] = true
-			}
+		if err := f.load(); err != nil {
+			return nil, fmt.Errorf("log format %s: %w", f.Name, err)
 		}
 	}
 	loose := func(f *Format) int {
@@ -117,7 +121,31 @@ func loadFormats() []*Format {
 		return 0
 	}
 	slices.SortStableFunc(all, func(a, b *Format) int { return loose(a) - loose(b) })
-	return all
+	return all, nil
+}
+
+// load sets what f derives from its declaration.
+func (f *Format) load() error {
+	if f.Match != "" {
+		var err error
+		if f.match, err = regexp.Compile(f.Match); err != nil {
+			return err
+		}
+	}
+	if f.Syntax == syntaxCSV && len(f.Columns) == 0 {
+		return errors.New("csv needs columns")
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Set)) {
+		f.set = append(f.set, stringColumn(name, f.Set[name]))
+	}
+	f.sources = map[string]bool{}
+	for _, sources := range f.Fields {
+		for _, source := range sources {
+			name, _, _ := strings.Cut(source, "~")
+			f.sources[name] = true
+		}
+	}
+	return nil
 }
 
 // parser holds the start of a body the runtime split across lines until its last part,
@@ -137,9 +165,13 @@ type parser struct {
 
 // New returns the Parser for one file in cfg's format.
 func New(cfg Config) (Parser, error) {
+	all, err := formats()
+	if err != nil {
+		return nil, err
+	}
 	names := []string{formatAuto, "plain"}
 	var declared *Format
-	for _, f := range formats() {
+	for _, f := range all {
 		names = append(names, f.Name)
 		if f.Name == cfg.Format {
 			declared = f
@@ -201,6 +233,9 @@ func (p *parser) ParseAll(line string) []segment.Record {
 
 // parseJoined is Parse after its envelope's parts are joined into body.
 func (p *parser) parseJoined(ts time.Time, body string, lines int) (segment.Record, bool) {
+	if f := p.declared; f != nil && f.Syntax == syntaxCSV && slices.Equal(f.cells(body), f.Columns) {
+		return segment.Record{}, false
+	}
 	start := p.starts(body)
 	switch {
 	case !start && p.openLines == 0, p.recordStart == nil && !p.continuation:
@@ -286,7 +321,11 @@ func (p *parser) parseBody(body string) segment.Record {
 
 // parseAuto reads body in the first format that reads it, else as text.
 func parseAuto(body string) segment.Record {
-	for _, f := range formats() {
+	all, _ := formats() // New loaded them
+	for _, f := range all {
+		if f.Syntax == syntaxCSV && f.Require == "" {
+			continue // nearly any line has a comma
+		}
 		if r, ok := f.apply(body); ok {
 			return r
 		}
@@ -309,9 +348,9 @@ func (f *Format) apply(line string) (segment.Record, bool) {
 	}
 	r, body, hasBody := f.record(cols)
 	if hasBody {
-		return underlay(parseAuto(body), r), true
+		r = underlay(parseAuto(body), r)
 	}
-	return r, true
+	return underlay(r, segment.Record{Columns: f.set}), true
 }
 
 // columns are line's named groups in f's match, or its keys in f's syntax.
@@ -320,7 +359,17 @@ func (f *Format) columns(line string) ([]segment.Column, bool) {
 	case f.match != nil:
 		return f.groups(line)
 	case f.Syntax == syntaxLogfmt:
-		return parsePairs(line)
+		return f.parsePairs(line)
+	case f.Syntax == syntaxCSV:
+		cells := f.cells(line)
+		if cells == nil {
+			return nil, false
+		}
+		cols := make([]segment.Column, len(cells))
+		for i, cell := range cells {
+			cols[i] = f.column(f.Columns[i], cell)
+		}
+		return cols, true
 	case f.Syntax == syntaxJSON && strings.HasPrefix(strings.TrimSpace(line), "{"):
 		if !f.Bytes && !escapesSurrogate(line) {
 			return flattenLine(line)
@@ -344,10 +393,46 @@ func (f *Format) groups(line string) ([]segment.Column, bool) {
 	cols := make([]segment.Column, 0, len(m)/2)
 	for i, name := range f.match.SubexpNames() {
 		if name != "" && m[2*i] >= 0 {
-			cols = append(cols, stringColumn(name, line[m[2*i]:m[2*i+1]]))
+			cols = append(cols, f.column(name, line[m[2*i]:m[2*i+1]]))
 		}
 	}
 	return cols, true
+}
+
+// cells are line's csv cells, nil unless there is one for each of f's columns.
+func (f *Format) cells(line string) []string {
+	r := csv.NewReader(strings.NewReader(line))
+	r.Comma, _ = utf8.DecodeRuneInString(cmp.Or(f.Comma, ","))
+	r.FieldsPerRecord = len(f.Columns)
+	cells, err := r.Read()
+	if err != nil {
+		return nil // Read returns a short or long line's cells along with its error
+	}
+	return cells
+}
+
+// column is a capture or cell named name, a number when it reads as one, except a canonical
+// name's, which is read as text.
+func (f *Format) column(name, s string) segment.Column {
+	if slices.Contains(canonicalNames, name) {
+		return stringColumn(name, s)
+	}
+	typ, v := f.infer(s)
+	return segment.Column{Name: name, Type: typ, Value: v}
+}
+
+// infer types s as pattern does, reading a decimal comma when f declares one; text that
+// opens with no digit, sign or point is a string without strconv's failing allocations.
+func (f *Format) infer(s string) (value.Type, value.Value) {
+	if s == "" || !strings.ContainsRune("+-.0123456789", rune(s[0])) {
+		return value.TypeString, value.Value{String: s}
+	}
+	if f.Decimal == "," {
+		if typ, v := pattern.InferTypedValue(strings.Replace(s, ",", ".", 1)); typ != value.TypeString {
+			return typ, v
+		}
+	}
+	return pattern.InferTypedValue(s)
 }
 
 // record gives each column that supplies a canonical name its meaning, in its place, and
@@ -366,6 +451,9 @@ func (f *Format) record(cols []segment.Column) (r segment.Record, body string, h
 			zoned, keep = f.setTime(&r, col, zoned)
 		case name == fieldBody:
 			body, hasBody = strings.TrimSuffix(value.Format(col.Type, col.Value), suffix), true
+		case !slices.Contains(canonicalNames, name):
+			col.Name, col.Value.String = name, strings.TrimSuffix(col.Value.String, suffix)
+			r.Columns = append(r.Columns, col)
 		default:
 			r.Columns = f.appendCanonical(r.Columns, name, strings.TrimSuffix(value.Format(col.Type, col.Value), suffix))
 		}
@@ -415,8 +503,8 @@ func (f *Format) setTime(r *segment.Record, col segment.Column, zoned bool) (now
 	return zoned, false
 }
 
-// canonicalNames are the names record gives a meaning, which a match's group of the same
-// name supplies unless Fields lists the name's sources.
+// canonicalNames are the names record gives a meaning, which a match's group or a csv
+// column of the same name supplies unless Fields lists the name's sources.
 var canonicalNames = []string{fieldTime, segment.ColLevel, fieldSeverity, segment.ColMessage, fieldBody, segment.ColHost, segment.ColService, fieldPID}
 
 // canonical is the canonical name col supplies and the suffix its source strips; col
@@ -434,7 +522,7 @@ func (f *Format) canonical(col segment.Column, cols []segment.Column) (name, suf
 		}
 	}
 	_, listed := f.Fields[col.Name]
-	return col.Name, "", f.match != nil && !listed && slices.Contains(canonicalNames, col.Name)
+	return col.Name, "", (f.match != nil || f.Syntax == syntaxCSV) && !listed && slices.Contains(canonicalNames, col.Name)
 }
 
 // supplies reports whether col is source, a name or name~suffix whose value ends in suffix.
@@ -485,7 +573,7 @@ func (f *Format) time(col segment.Column) (ts time.Time, zoned, ok bool) {
 	if f.Layout == "" {
 		return columnTime(col)
 	}
-	ts, err := time.ParseInLocation(f.Layout, col.Value.String, time.Local)
+	ts, err := time.ParseInLocation(f.Layout, value.Format(col.Type, col.Value), time.Local)
 	if err != nil {
 		return columnTime(col)
 	}
@@ -824,7 +912,7 @@ func jsonNumber(n json.Number) (value.Type, value.Value) {
 	return value.TypeString, value.Value{String: n.String()} // out of float range
 }
 
-func parsePairs(line string) ([]segment.Column, bool) {
+func (f *Format) parsePairs(line string) ([]segment.Column, bool) {
 	var cols []segment.Column
 	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeftFunc(rest, unicode.IsSpace) {
 		key, val, ok := strings.Cut(rest, "=")
@@ -843,7 +931,7 @@ func parsePairs(line string) ([]segment.Column, bool) {
 		} else {
 			rest = ""
 		}
-		typ, v := pattern.InferTypedValue(val)
+		typ, v := f.infer(val)
 		cols = append(cols, segment.Column{Name: key, Type: typ, Value: v})
 	}
 	return cols, len(cols) > 0
@@ -964,7 +1052,7 @@ func parseText(body string) (segment.Record, bool) {
 	rest := body
 	for i, token := range tokens {
 		rest = strings.TrimLeft(rest, " \t")
-		if pairs, ok := parsePairs(rest); ok {
+		if pairs, ok := logfmtFormat.parsePairs(rest); ok {
 			cols, end = pairs, i
 			break
 		}

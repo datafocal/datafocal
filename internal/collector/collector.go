@@ -197,6 +197,7 @@ func (c *collector) openStats() segment.Stats {
 	for _, b := range c.builders {
 		stats.Rows += b.Stats().Rows
 		stats.EstimatedBytes += b.Stats().EstimatedBytes
+		stats.MemoryBytes += b.Stats().MemoryBytes
 	}
 	return stats
 }

@@ -116,7 +116,6 @@ export interface Sent {
   readonly tool: string;
   readonly req: unknown;
   readonly now: number | undefined;
-  readonly view: string | undefined;
   readonly send: number;
   readonly frame: number;
 }
@@ -233,7 +232,7 @@ export function fixtureClient(
   const send = (calls: readonly Call[]) => {
     const at = { send: sent.length, frame: frame() };
     return calls.map((c) => {
-      const s = { tool: c.tool, req: c.req, now: c.now, view: c.view, ...at };
+      const s = { tool: c.tool, req: c.req, now: c.now, ...at };
       sent.push(s);
       // The perf scenarios count the calls a page sends by this mark.
       performance.mark("call", { detail: c.tool });

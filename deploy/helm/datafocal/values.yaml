@@ -66,6 +66,12 @@ collector:
     DATAFOCAL_FLUSH_INTERVAL: 10s
     # A segment sealed while catching up on history spans at most an hour.
     DATAFOCAL_FLUSH_ALIGNMENT: 1h
+  # More producer files, each a source and its format, read from one of these at start.
+  producers:
+    # file name: JSON document, such as meter.json: |- {"formats": [...], "sources": [...]}
+    files: {}
+    # A ConfigMap of producer files.
+    existingConfigMap: ""
   # The node directory the collector's offsets are kept in, so a replaced pod resumes.
   stateHostPath: /var/lib/datafocal/state
   # Peak RSS reached 2.3 GB catching up on 20 hours of a node's logs.
@@ -160,6 +166,8 @@ querier:
   service:
     type: ClusterIP
     port: 8080
+    # With type NodePort, the node port; the cluster picks one when empty.
+    nodePort: ""
   # The querier serves its UI and API without authentication: expose it behind something that has some.
   ingress:
     enabled: false

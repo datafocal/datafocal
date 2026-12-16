@@ -32,7 +32,7 @@ import (
 // ParseBins enumerates.
 type AggregateRequest struct {
 	Selector selector.Selector `json:"selector"`
-	Measure  string            `json:"measure" jsonschema:"count|rate|ratio|ratio:<field>|p50|p95|p99|distinct:<field>|sum:<field>|first:<field>|last:<field>|min:<field>|max:<field>|max_run:<field>|changes:<field>|span:<field>; a span is the ms from a group's first row holding <field> to its last; a sum, quantile, min or max may read len(<field>) or bytes(<field>) for <field>"`
+	Measure  string            `json:"measure" jsonschema:"count|rate|ratio|ratio:<field>|p50|p95|p99|distinct:<field>|sum:<field>|avg:<field>|first:<field>|last:<field>|min:<field>|max:<field>|max_run:<field>|changes:<field>|span:<field>; a span is the ms from a group's first row holding <field> to its last; a sum, quantile, min or max may read len(<field>) or bytes(<field>) for <field>"`
 	GroupBy  string            `json:"group_by" jsonschema:"service|pattern_id|<field>|none; none is one series of every row, empty is by pattern_id"`
 	Bins     string            `json:"bins,omitempty" jsonschema:"<n>s|<n>m|<n>h|<n>d of at least 15s, such as 10m|auto|all"`
 	Snapshot string            `json:"snapshot,omitempty"`
@@ -187,7 +187,8 @@ func (t toolSet) Aggregate(ctx context.Context, req AggregateRequest) (query.Env
 	if req.OrdinalOf != "" {
 		bins.To = time.UnixMilli(lastBin(res, bins)).Add(bins.Width)
 	}
-	out := having(groupSeries(res, bins, each, ratio || measure.Kind.Sequence()), req.Having)
+	// A ratio or average has no value in a bin without rows, rather than 0.
+	out := having(groupSeries(res, bins, each, ratio || measure.Kind == series.KindAvg || measure.Kind == series.KindDeriv || measure.Kind.Sequence()), req.Having)
 	if req.Rollup != nil {
 		return aggregateEnvelope(snap, roll.bins, roll.apply(out, res.Measures[len(each)-1].Values), res, "", fields), nil
 	}
@@ -201,7 +202,7 @@ func (t toolSet) Aggregate(ctx context.Context, req AggregateRequest) (query.Env
 
 // groupByOf is a group_by as the series reads it: none, one series of every row.
 func groupByOf(groupBy string) string {
-	if groupBy == "none" {
+	if groupBy == selector.GroupByNone {
 		return series.Total
 	}
 	return groupBy
@@ -214,7 +215,7 @@ func (t toolSet) groupFields(ctx context.Context, snap snapshot, req series.Requ
 	requires := func(p selector.Predicate) bool {
 		return p.Field == req.GroupBy && (p.Op == selector.OpExists || p.Op == selector.OpEq && p.Value != "")
 	}
-	if req.GroupBy == series.Total || req.Measure.Kind == series.KindRatio || req.OrdinalOf != "" || slices.ContainsFunc(req.Selector.Where, requires) {
+	if req.GroupBy == series.Total || req.Measure.Kind == series.KindRatio || req.Measure.Kind == series.KindAvg || req.OrdinalOf != "" || slices.ContainsFunc(req.Selector.Where, requires) {
 		return []string{req.GroupBy}, query.Cost{}, nil
 	}
 	fields, cost, err := t.equivalents(ctx, snap, req.Selector.Window, req.GroupBy, false)
@@ -368,6 +369,8 @@ func aggregateMeasures(req AggregateRequest) (series.Measure, []series.FilteredM
 			return series.Measure{}, nil, err
 		case m.Kind == series.KindRatio:
 			return series.Measure{}, nil, query.Invalidf("aggregate: measures[%d]: a ratio is two counts, one with its numerator as where", i)
+		case m.Kind == series.KindAvg:
+			return series.Measure{}, nil, query.Invalidf("aggregate: measures[%d]: an avg is a sum and a count; take the two as measures", i)
 		case m.Kind == series.KindQuantile && m.Field == "":
 			return series.Measure{}, nil, query.Invalidf("aggregate: measures[%d]: a quantile among measures names its field", i)
 		}

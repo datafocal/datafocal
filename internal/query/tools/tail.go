@@ -173,8 +173,15 @@ func (t *tail) read(ctx context.Context, d segment.Descriptor, read []timedLine)
 			Message: r.Text(segment.ColMessage), PatternID: r.Text(segment.ColPatternID),
 			Service: cmp.Or(r.Text(segment.ColService), d.Stream.Service), Segment: d.ID, Row: i, Attributes: map[string]string{}}
 		for _, c := range r.Columns {
-			if !slices.Contains(lineFields, c.Name) {
-				l.Attributes[c.Name] = r.Text(c.Name)
+			if slices.Contains(lineFields, c.Name) {
+				continue
+			}
+			l.Attributes[c.Name] = r.Text(c.Name)
+			if c.Type.Repeated() {
+				if l.lists == nil {
+					l.lists = map[string][]string{}
+				}
+				l.lists[c.Name] = elements(c.Type, c.Value)
 			}
 		}
 		read = append(read, timedLine{r.Timestamp, l})

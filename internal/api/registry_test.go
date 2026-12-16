@@ -367,3 +367,22 @@ func TestLimitInFlight(t *testing.T) {
 	close(release)
 	assert.Equal(t, http.StatusOK, <-held)
 }
+
+// TestRequestsBorrowTakesOnlyFreeSlots: a batch borrows the slots free now and no more, never
+// waiting for one, and gives back what it took.
+func TestRequestsBorrowTakesOnlyFreeSlots(t *testing.T) {
+	q := newRequests(Limits{MaxInFlight: 3})
+	q.slots <- struct{}{} // the batch's own
+
+	got, giveBack := q.borrow(3)
+	assert.Equal(t, 2, got)
+	assert.Len(t, q.slots, 3)
+	none, giveNone := q.borrow(1)
+	assert.Zero(t, none)
+	giveNone()
+	giveBack()
+	assert.Len(t, q.slots, 1)
+
+	unbounded, _ := newRequests(Limits{}).borrow(3)
+	assert.Equal(t, 3, unbounded)
+}

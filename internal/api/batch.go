@@ -35,7 +35,7 @@ type BatchResponse struct {
 	Results []BatchResult `json:"results"`
 }
 
-const batchDoc = "Make up to 32 tool calls at once, each {tool, args} as the tool's own route takes it, and answer each call's envelope or error in request order. Each call is a request of its own: it runs in parallel with the rest, holds its own slot of the querier's requests in flight, failing busy alone when none is free, and its own memory budget; the same call twice is made once. A nested batch or an unknown tool fails that call only. POST /v1/batch/stream answers as SSE: an open event once the batch is accepted, then one {index, envelope | error} as each call finishes."
+const batchDoc = "Make up to 32 tool calls at once, each {tool, args} as the tool's own route takes it, and answer each call's envelope or error in request order. The batch holds one slot of the querier's requests in flight, and its calls run in it and in each slot free when it starts, so a batch is refused busy whole or not at all. Each call answers as its own route would, under its own memory budget, reading a column chunk another call of the batch has read from what that one read; the same call twice is made once. A nested batch or an unknown tool fails that call only. POST /v1/batch/stream answers as SSE: an open event once the batch is accepted, then one {index, envelope | error} as each call finishes."
 
 var batchSchema = inferSchema[BatchRequest]()
 
@@ -92,28 +92,38 @@ func decodeBatch(raw json.RawMessage) (BatchRequest, error) {
 	return req, nil
 }
 
-// runBatch makes each distinct call of req at once, as a request of its own, and calls done
-// with the result at each index it answers, from the goroutine that made it.
+// runBatch makes each distinct call of req in the batch's slot and those it borrows, and calls
+// done with the result at each index it answers, from the goroutine that made it.
 func (s *Server) runBatch(ctx context.Context, req BatchRequest, done func(BatchResult)) {
 	same := map[string][]int{}
 	keys := make([]string, len(req.Calls))
+	var distinct []int
 	for i, c := range req.Calls {
 		keys[i] = callKey(c)
+		if same[keys[i]] == nil {
+			distinct = append(distinct, i)
+		}
 		same[keys[i]] = append(same[keys[i]], i)
 	}
+	borrowed, giveBack := s.registry.requests.borrow(len(distinct) - 1)
+	defer giveBack()
+	next := make(chan int)
 	var calls sync.WaitGroup
-	for i, c := range req.Calls {
-		if same[keys[i]][0] != i {
-			continue
-		}
+	for range borrowed + 1 {
 		calls.Go(func() {
-			r := s.call(ctx, c)
-			for _, at := range same[keys[i]] {
-				r.Index = at
-				done(r)
+			for i := range next {
+				r := s.call(ctx, req.Calls[i])
+				for _, at := range same[keys[i]] {
+					r.Index = at
+					done(r)
+				}
 			}
 		})
 	}
+	for _, i := range distinct {
+		next <- i
+	}
+	close(next)
 	calls.Wait()
 }
 
@@ -125,14 +135,16 @@ func callKey(c tools.ToolCall) string {
 	return c.Tool + string(canonical)
 }
 
-// call makes c as a request of its own, logged as a batch call.
+// call makes c in a slot the batch holds, under a memory budget of its own, logged as a batch
+// call.
 func (s *Server) call(ctx context.Context, c tools.ToolCall) BatchResult {
 	td, ok := s.registry.tool(c.Tool)
 	if !ok || c.Tool == batchTool {
 		return BatchResult{Error: query.NewAPIError(query.ErrCodeInvalidRequest, fmt.Sprintf("batch: no tool %q to call in a batch", c.Tool))}
 	}
 	var r BatchResult
-	busy := s.registry.requests.serve(ctx, true, "batch call", func(ctx context.Context) []any {
+	// Unheld, serve refuses nothing.
+	_ = s.registry.requests.serve(ctx, false, "batch call", func(ctx context.Context) []any {
 		env, err := s.registry.answers.answer(ctx, td, c.Args)
 		if err != nil {
 			r.Error, _ = classifyError(err)
@@ -141,8 +153,5 @@ func (s *Server) call(ctx context.Context, c tools.ToolCall) BatchResult {
 		r.Envelope = env
 		return []any{"tool", c.Tool}
 	})
-	if busy != nil {
-		return BatchResult{Error: busy}
-	}
 	return r
 }

@@ -246,10 +246,44 @@ type Resolved struct {
 }
 
 // Query is the typed form every query language parses into: predicates, then at most one
-// stage naming the tool that answers them, where no stage searches.
+// stage naming the tool that answers them, where no stage searches. A query with Binary
+// or Number set is arithmetic instead, and has neither.
 type Query struct {
 	Where []Predicate `json:"where"`
 	Stage *Stage      `json:"stage,omitempty"`
+	// Binary is Left Op Right over the series of two aggregates, or an aggregate and a number.
+	Binary *Binary `json:"binary,omitempty"`
+	// Number is a constant operand of a Binary.
+	Number *float64 `json:"number,omitempty"`
+}
+
+// Binary is arithmetic between two queries' series, bin by bin, matching series by their
+// group's value, where a side with one series or a number applies to each of the other's.
+type Binary struct {
+	Op    string `json:"op"`
+	Left  Query  `json:"left"`
+	Right Query  `json:"right"`
+	// Keep, on the outermost Binary, keeps the bins whose value compares to it so.
+	Keep *HavingClause `json:"keep,omitempty"`
+}
+
+// The arithmetic a Binary does.
+const (
+	OpAdd = "+"
+	OpSub = "-"
+	OpMul = "*"
+	OpDiv = "/"
+)
+
+// Leaves are q's aggregates, left to right: q itself unless it is arithmetic.
+func (q *Query) Leaves() []*Query {
+	switch {
+	case q.Binary != nil:
+		return append(q.Binary.Left.Leaves(), q.Binary.Right.Leaves()...)
+	case q.Number != nil:
+		return nil
+	}
+	return []*Query{q}
 }
 
 // Stage kinds, each naming one tool's operation.
@@ -260,6 +294,10 @@ const (
 	StageExplain   = "explain"
 	StageTrace     = "trace"
 )
+
+// GroupByNone is the Stage.GroupBy of one series of every row, where an empty GroupBy is
+// one series per pattern.
+const GroupByNone = "none"
 
 // Stage is a query's operation over its predicates, where a top stage keeps the K largest of its aggregate's series.
 type Stage struct {

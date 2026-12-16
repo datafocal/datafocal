@@ -113,6 +113,8 @@ func rowMeasure(key binKey, m Measure) measure {
 		return &binQuantiles{binKey: key, field: m.Field, length: m.Length, quantile: m.Quantile, values: map[string]map[int64][]float64{}}
 	case KindFirst, KindLast, KindMin, KindMax, KindMaxRun, KindChanges, KindSpan:
 		return &binSequences{binKey: key, kind: m.Kind, field: m.Field, length: m.Length, samples: map[string]map[int64][]sample{}}
+	case KindDeriv:
+		return binSlopes{binKey: key, field: m.Field, length: m.Length, sums: map[string]map[int64]*regression{}}
 	}
 	return binTotals{binKey: key, field: m.Field, length: m.Length, rate: m.Kind == KindRate, all: Values{}}
 }
