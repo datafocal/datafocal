@@ -271,3 +271,34 @@ test.each([
   await expect.element(last.getByLabelText("Query")).toHaveValue(query);
   await expect.element(last.getByLabelText("Kind")).toHaveValue(kind);
 });
+
+test("a panel expands to fill the window, runs an edited query, and closes back to the view", async () => {
+  const p = {
+    title: "Requests",
+    kind: "timeseries",
+    query: '{service="querier"}',
+    grid: { x: 0, y: 0, w: 4, h: 3 },
+  };
+  render(`${time}/name=querier`, (tool, req) => {
+    if (tool === "get_view") {
+      return withPanels(p);
+    }
+    return tool === "query" && "q" in req ? chart(req.q) : undefined;
+  });
+  await expect.poll(titles).toEqual(["Requests"]);
+  await userEvent.click(page.getByRole("button", { name: "Requests actions" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Expand" }));
+  await expect.poll(() => decodeURIComponent(location.pathname)).toContain("/panel=0");
+  const query = page.getByRole("textbox", { name: "Query" });
+  await expect.element(query).toHaveValue('{service="querier"}');
+  await userEvent.fill(query, '{service="querier", level="error"}');
+  await click("Run");
+  await expect
+    .poll(() => queries().some((s) => JSON.stringify(s.req).includes('level=\\"error\\"')))
+    .toBe(true);
+  // The view itself is unchanged: Close draws its saved panel again.
+  await click("Close");
+  await expect.poll(() => decodeURIComponent(location.pathname)).not.toContain("/panel=");
+  await expect.poll(titles).toEqual(["Requests"]);
+  expect(document.querySelector("textarea")).toBeNull();
+});

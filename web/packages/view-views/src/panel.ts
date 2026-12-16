@@ -171,6 +171,8 @@ export interface ViewPanelProps {
   readonly now: number | undefined;
   // vars are the variables' values, undefined until each has one.
   readonly vars: Readonly<Record<string, string>> | undefined;
+  // expanded is set for the panel drawn alone, filling the window, which has no Expand item.
+  readonly expanded?: boolean;
 }
 
 // useRead asks once shown, and again on a change while shown; until then the panel is stale.
@@ -222,14 +224,18 @@ async function read(
 
 // ViewPanel is one panel, read once it is within a screen of the view and again on a change
 // while it is, keeping its last answer; one off screen is stale until it comes back. Its menu
-// opens its query in Logs, with the variables substituted, or the view's builder.
+// expands it to fill the window, opens its query in Logs, with the variables substituted, or
+// opens the view's builder.
 export function ViewPanel(p: ViewPanelProps): ReactNode {
   const { panel: def } = p;
   const { ref, on, width = p.panel.grid.w * column } = useCell(def.grid);
   const { answer, stale, asked } = useRead(p, on);
   const last = useLast(answer);
   const logs = last && "canonical" in last ? last.canonical : undefined;
+  const expand = () =>
+    navigate({ view: "views", name: p.view, panel: String(p.index), vars: p.vars ?? {} });
   const items = [
+    ...(p.expanded ? [] : [{ label: "Expand", run: expand }]),
     ...(logs
       ? [{ label: "Open in Logs", run: () => navigate({ view: "logs", query: logs }) }]
       : []),
