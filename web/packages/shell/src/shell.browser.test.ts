@@ -6,7 +6,18 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
-import { Compare, navigate, Shell, useEvidence, useFocus, useParams, useTimeRange } from "./index";
+import {
+  Compare,
+  extend,
+  fieldActions,
+  navigate,
+  navigateTo,
+  Shell,
+  useEvidence,
+  useFocus,
+  useParams,
+  useTimeRange,
+} from "./index";
 
 const start = location.pathname;
 let root: Root | undefined;
@@ -91,6 +102,40 @@ test("keys 1–5 switch views", async () => {
   expect(document.querySelector("[aria-current=page]")?.getAttribute("aria-label")).toBe(
     "AI systems",
   );
+});
+
+test("an extension's route leads the rail and its keys, replaces a built-in's and adds field actions", async () => {
+  const shop = {
+    path: "/ui/shop",
+    view: () => createElement(Probe, { name: "shop" }),
+    rail: { label: "Shop", icon: "M4 4h16v16H4z" },
+    actions: [
+      { field: "sku", title: "The item", open: (v: string) => navigateTo("shop", { item: v }) },
+    ],
+  };
+  const standIn = {
+    path: "/ui/graph",
+    view: () => createElement(Probe, { name: "stand-in" }),
+    hidden: true,
+  };
+  history.replaceState(null, "", "/ui/logs");
+  const el = document.body.appendChild(document.createElement("div"));
+  el.id = "app";
+  root = createRoot(el);
+  const rs = extend(routes, [shop, standIn]);
+  flushSync(() => root?.render(createElement(Shell, { routes: rs, client: createFakeClient({}) })));
+  const rail = [...document.querySelectorAll(".rail button")].map((b) =>
+    b.getAttribute("aria-label"),
+  );
+  expect(rail).toEqual(["Shop", "AI systems", "Logs", "Trace", "Resources"]);
+  await userEvent.keyboard("1");
+  await expect.poll(heading).toBe("shop");
+  expect(fieldActions("sku").map((a) => a.title)).toEqual(["The item"]);
+  expect(fieldActions("host")).toEqual([]);
+  flushSync(() => fieldActions("sku")[0]?.open("A-1"));
+  expect(location.pathname).toBe("/ui/shop/item=A-1");
+  flushSync(() => navigate({ view: "graph" }));
+  await expect.poll(heading).toBe("stand-in");
 });
 
 test("the top bar reads the range in words and copies a link, and opens no palette", async () => {

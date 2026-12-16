@@ -498,3 +498,24 @@ export function createHttpClient(opts: { baseUrl: string }): DataFocalClient {
     ),
   );
 }
+
+// servedTools names the tools the querier at baseUrl serves, from its /v1/describe; none when
+// it cannot be read. A tool registered beside the built-in ones is served only by a querier
+// that registers it, so an extension routes its view only where this names its tool.
+export async function servedTools(baseUrl: string): Promise<string[]> {
+  const res = await fetch(`${baseUrl}/v1/describe`).catch(() => undefined);
+  const body: unknown = res?.ok ? await res.json().catch(() => undefined) : undefined;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("tools" in body) ||
+    !Array.isArray(body.tools)
+  ) {
+    return [];
+  }
+  return body.tools.flatMap((t: unknown) =>
+    typeof t === "object" && t !== null && "name" in t && typeof t.name === "string"
+      ? [t.name]
+      : [],
+  );
+}
