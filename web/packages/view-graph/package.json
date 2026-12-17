@@ -6,7 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@dagrejs/dagre": "3.1.4",
+    "@dagrejs/dagre": "3.1.5",
     "@datafocal/api": "workspace:*",
     "@datafocal/render-graph": "workspace:*",
     "@datafocal/shell": "workspace:*",
