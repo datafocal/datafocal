@@ -270,6 +270,38 @@ test.each([
   await expect.element(last.getByLabelText("Kind")).toHaveValue(kind);
 });
 
+test("a draft opens the builder with its title and panels, unsaved", async () => {
+  const draft = {
+    apiVersion: "datafocal/v1",
+    kind: "View",
+    metadata: { name: "gateway-errors", displayName: "Gateway errors" },
+    spec: {
+      panels: [
+        {
+          title: "Failures",
+          kind: "lines",
+          query: '{service="gateway"} |= "timeout"',
+          grid: { x: 0, y: 0, w: 12, h: 4 },
+        },
+      ],
+    },
+  };
+  // The builder checks the draft and previews its panel, as it does any view it holds.
+  render(`${time}/mode=new/draft=${encodeURIComponent(JSON.stringify(draft))}`, (tool) => {
+    if (tool === "import_definitions") {
+      return { documents: [], content: "", saved: false };
+    }
+    return tool === "query" ? new Error("not drawn here") : undefined;
+  });
+  const view = page.getByRole("group", { name: "View" });
+  await expect.element(view.getByLabelText("Title")).toHaveValue("Gateway errors");
+  const first = page.getByRole("group", { name: "Panel 1" });
+  await expect
+    .element(first.getByLabelText("Query"))
+    .toHaveValue('{service="gateway"} |= "timeout"');
+  await expect.element(first.getByLabelText("Kind")).toHaveValue("lines");
+});
+
 test("a panel expands to fill the window, runs an edited query, and closes back to the view", async () => {
   const p = {
     title: "Requests",
