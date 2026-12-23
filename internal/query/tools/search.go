@@ -121,6 +121,8 @@ func (t toolSet) SearchLogs(ctx context.Context, req SearchRequest) (query.Envel
 	if err != nil {
 		return zero, err
 	}
+	// The scan also returns the columns the selector's predicates name, as trace_id of a search
+	// by it, which columns need not ask for.
 	if req.Columns != nil {
 		for _, l := range resp.Lines {
 			maps.DeleteFunc(l.Attributes, func(k, _ string) bool { return !slices.Contains(req.Columns, k) })
