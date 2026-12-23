@@ -40,6 +40,7 @@ func TestAIViewQueries(t *testing.T) {
 		{"claude-code-memory", 4, 100, 0, 4100, 150, 0.003586, 2, 3, 0, 3},
 		{"claude-code-compaction", 6, 1721, 0, 430958, 34353, 0.2924006, 0, 5, 0, 0},
 		{"otel-strands", 109, 158, 0, 0, 0, 0.00011687, 0, 1, 0, 0},
+		{"antigravity", 1500, 150, 0, 5000, 0, 0.00145, 2, 4, 0, 0},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			dir := ingestAIFixture(t, source.name)
@@ -189,6 +190,10 @@ func ingestAIFixture(t *testing.T, name string) string {
 	data, err := os.ReadFile(filepath.Join("testdata", "ai", name+".jsonl"))
 	require.NoError(t, err)
 	logs := filepath.Join(dir, "source.jsonl")
+	if name == "antigravity" {
+		logs = filepath.Join(dir, "brain", "00000000-0000-4000-8000-0000000000d1", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(logs), 0o755))
+	}
 	require.NoError(t, os.WriteFile(logs, data, 0o644))
 	store := storage.NewFS(dir)
 	cfg := collector.DefaultConfig()

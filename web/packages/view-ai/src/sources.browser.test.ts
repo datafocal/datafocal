@@ -46,7 +46,7 @@ const rows = (table: string) =>
   );
 
 // spend is the sum of each source's cost_usd, as TestAIViewQueries pins it per source.
-const spend = "$0.57";
+const spend = "$0.58";
 
 test("spend counts every source, whether or not it names a session", async () => {
   render();

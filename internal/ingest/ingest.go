@@ -250,9 +250,16 @@ func discover(root string) []Source {
 // homes are where every user's home directory is.
 var homes = map[string][]string{"linux": {"/home/*", "/root"}, "darwin": {"/Users/*"}, "windows": {`C:\Users\*`}}[runtime.GOOS]
 
-// sessionFiles are, under a home, the session files of Claude Code, Codex and Copilot CLI,
-// whose older sessions are one file each.
-var sessionFiles = []string{".claude/projects/**/*.jsonl", ".codex/sessions/**/*.jsonl", ".copilot/session-state/*/events.jsonl", ".copilot/session-state/*.jsonl"}
+// sessionFiles are, under a home, the session files of Claude Code, Codex, Copilot CLI
+// and Antigravity.
+var sessionFiles = []string{
+	".claude/projects/**/*.jsonl",
+	".codex/sessions/**/*.jsonl",
+	".copilot/session-state/*/events.jsonl",
+	".copilot/session-state/*.jsonl",
+	".gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl",
+	".gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl",
+}
 
 // sessions are the AI agents' session files under each of homes.
 func sessions(homes []string) []Source {

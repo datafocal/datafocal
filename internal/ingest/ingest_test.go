@@ -429,8 +429,11 @@ func TestGlobMatchesAnyDepth(t *testing.T) {
 func TestSessionsFindEveryUsersAgentSessions(t *testing.T) {
 	root := t.TempDir()
 	want := []string{"ana/.claude/projects/-workspace/s.jsonl", "ana/.claude/projects/-workspace/s/subagents/a.jsonl",
-		"bo/.codex/sessions/2026/12/11/rollout.jsonl", "bo/.copilot/session-state/s/events.jsonl", "bo/.copilot/session-state/old.jsonl"}
-	for _, name := range append([]string{"ana/.claude/settings.json", "bo/.copilot/session-state/s/plan.md"}, want...) {
+		"bo/.codex/sessions/2026/12/11/rollout.jsonl", "bo/.copilot/session-state/s/events.jsonl", "bo/.copilot/session-state/old.jsonl",
+		"ana/.gemini/antigravity/brain/c2732f2d-ba04-4472-b14a-517b1884a544/.system_generated/logs/transcript.jsonl",
+		"bo/.gemini/antigravity-cli/brain/c2732f2d-ba04-4472-b14a-517b1884a544/.system_generated/logs/transcript.jsonl"}
+	for _, name := range append([]string{"ana/.claude/settings.json", "bo/.copilot/session-state/s/plan.md",
+		"bo/.gemini/antigravity-cli/brain/c2732f2d-ba04-4472-b14a-517b1884a544/.system_generated/logs/transcript_full.jsonl"}, want...) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(root, name), nil, 0o644))
 	}

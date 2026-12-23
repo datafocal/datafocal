@@ -99,7 +99,7 @@ Each package does one step. Its API is one interface, per [STYLE.md](STYLE.md).
    them: each **producer** source whose program is on `PATH`, such as the systemd journal
    or the syslog files and the log files under `/var/log` (and `/Library/Logs` on macOS),
    but on a Kubernetes node only the commands and the container logs, leaving out the paths a
-   producer source replaces; and every user's Claude Code, Codex and Copilot CLI sessions. It passes
+   producer source replaces; and every user's Claude Code, Codex, Copilot CLI and Antigravity sessions. It passes
    each line through steps 2–4, the lines of different files parsed at once and collected
    in the order read, and saves how far it got in each source after every flush, so a
    restart resumes there. It stores nothing.

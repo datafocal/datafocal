@@ -167,6 +167,9 @@
           "measure": "sum:context_text_chars"
         },
         {
+          "measure": "sum:context_thinking_chars"
+        },
+        {
           "measure": "sum:context_tool_chars"
         }
       ],

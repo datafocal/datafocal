@@ -32,6 +32,7 @@ const (
 var agentName = strings.NewReplacer("_", "", ".", "", "-", "")
 var skillTag = regexp.MustCompile(`^\s*<skill\s+[^>]*name=["']([^"']+)["']`)
 var runName = regexp.MustCompile(`(session|conversation|run|trace)id$`)
+var uuidSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var toolDefinitions = regexp.MustCompile(`(^|\.)tools(\.|$)|tool_definitions`)
 var toolName = regexp.MustCompile(`(tool|function)(calls?|requests?)?name$|^(tool|function)$`)
 
@@ -95,7 +96,7 @@ func classifyAgent(name string) agentField {
 	return f
 }
 
-func (c *carrier) agentFields(r segment.Record, state *memory) segment.Record {
+func (c *carrier) agentFields(path string, r segment.Record, state *memory) segment.Record {
 	var role string
 	tools := sha256.New()
 	definitions, messages, calls := false, false, false
@@ -132,7 +133,14 @@ func (c *carrier) agentFields(r segment.Record, state *memory) segment.Record {
 	for _, col := range runs {
 		r = alias(r, "run_id", col)
 	}
-	return c.runFields(c.agentContent(r, role, messages, calls), state)
+	return c.runFields(path, c.agentContent(r, cmp.Or(role, toolResultRole(r)), messages, calls), state)
+}
+
+func toolResultRole(r segment.Record) string {
+	if typ, ok := column(r, fieldType); ok && typ.Value.String == "GENERIC" {
+		return roleTool
+	}
+	return ""
 }
 
 func (c *carrier) agentContent(r segment.Record, role string, messages, calls bool) segment.Record {
@@ -166,7 +174,9 @@ func eventRole(typ string) string {
 	switch role {
 	case "user", llm.RoleAssistant, roleTool, "system":
 		return role
-	case fieldModel:
+	case "USER_INPUT":
+		return "user"
+	case fieldModel, "PLANNER_RESPONSE":
 		return llm.RoleAssistant
 	case "toolResult":
 		return roleTool
@@ -239,9 +249,9 @@ func contentColumns(r segment.Record, role string, lengths map[string]int) segme
 
 func contentKind(name string) string {
 	switch {
-	case strings.HasSuffix(name, ".thinking"), strings.HasSuffix(name, ".thoughts.description"):
+	case name == "thinking", strings.HasSuffix(name, ".thinking"), strings.HasSuffix(name, ".thoughts.description"):
 		return "thinking"
-	case strings.HasSuffix(name, ".text"), strings.HasSuffix(name, ".content") && !strings.HasSuffix(name, ".content.content"), name == "response":
+	case name == "content", strings.HasSuffix(name, ".text"), strings.HasSuffix(name, ".content") && !strings.HasSuffix(name, ".content.content"), name == "response":
 		return "text"
 	case strings.HasSuffix(name, ".content.content"), strings.Contains(name, ".input."), strings.Contains(name, ".arguments."), strings.Contains(name, ".args."):
 		return roleTool
@@ -333,7 +343,7 @@ func callSkill(r segment.Record, prefix, name string, i int) string {
 		return ""
 	}
 	for _, col := range callArguments(r, prefix, i) {
-		text := col.Value.String
+		text := strings.Trim(col.Value.String, `"`)
 		if read && filepath.Base(text) == "SKILL.md" {
 			return filepath.Base(filepath.Dir(text))
 		}
@@ -391,11 +401,11 @@ func callMemory(r segment.Record, prefix, name string, i int) (op, memory string
 	tool := strings.ToLower(name)
 	args := callArguments(r, prefix, i)
 	arg := func(key string) string {
-		at := slices.IndexFunc(args, func(c segment.Column) bool { return strings.HasSuffix(c.Name, "."+key) })
+		at := slices.IndexFunc(args, func(c segment.Column) bool { return strings.HasSuffix(strings.ToLower(c.Name), "."+key) })
 		if at < 0 {
 			return ""
 		}
-		return args[at].Value.String
+		return strings.Trim(args[at].Value.String, `"`)
 	}
 	op, tooled := memoryTools[tool]
 	if ns, held := column(r, prefix+"namespace"); held && ns.Value.String == dirMemories {
@@ -495,12 +505,25 @@ func modelFields(r segment.Record, state *memory) segment.Record {
 	return r
 }
 
-func (c *carrier) runFields(r segment.Record, state *memory) segment.Record {
+func pathRunID(path string) string {
+	for dir := path; dir != "" && dir != "." && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		base := strings.TrimSuffix(filepath.Base(dir), filepath.Ext(dir))
+		if uuidSegment.MatchString(base) {
+			return base
+		}
+	}
+	return ""
+}
+
+func (c *carrier) runFields(path string, r segment.Record, state *memory) segment.Record {
 	r = modelFields(r, state)
 	run, ok := column(r, "run_id")
 	if !ok {
 		if prev := state.columns["run"]; len(prev) > 0 {
 			r = alias(r, "run_id", prev[0])
+			run, ok = column(r, "run_id")
+		} else if id := pathRunID(path); id != "" {
+			r = textField(r, "run_id", id)
 			run, ok = column(r, "run_id")
 		}
 	}
