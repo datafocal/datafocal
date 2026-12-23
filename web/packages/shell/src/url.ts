@@ -27,10 +27,73 @@ export interface FieldAction {
   readonly open: (value: string) => void;
 }
 
-// Extension is a package's routes for the app to mount beside the built-in ones; a route at a
-// built-in's path replaces it.
+// Extension is a package's routes for the app to mount beside the built-in ones, a route at a
+// built-in's path replacing it, and the inputs and tools it adds to the built-in views.
 export interface Extension {
   readonly routes: () => Promise<readonly Route[]>;
+  readonly inputs?: () => Promise<readonly QueryInput[]>;
+  readonly tools?: () => Promise<readonly DocTool[]>;
+}
+
+// QueryInput is another way to write the Logs query: text in a form of its own, which run
+// turns into a query and a note on where it came from.
+export interface QueryInput {
+  readonly label: string;
+  // icon is a glyph shown before the label.
+  readonly icon?: string;
+  readonly placeholder: string;
+  readonly run: (text: string, context: InputContext) => Promise<InputResult>;
+}
+
+// InputContext is what the Logs page shows when an input runs.
+export interface InputContext {
+  readonly time: TimeSpec;
+  readonly fields: readonly string[];
+  readonly signal: AbortSignal;
+}
+
+export interface InputResult {
+  readonly query: string;
+  readonly note?: string;
+}
+
+// InputError is why an input gave no query: what to do about it, a query to finish by hand,
+// and whether it is a notice, where nothing failed, rather than an error.
+export class InputError extends Error {
+  constructor(
+    message: string,
+    readonly options: {
+      readonly detail?: string;
+      readonly draft?: string;
+      readonly notice?: boolean;
+    } = {},
+  ) {
+    super(message);
+  }
+}
+
+// DocKind is a document a builder edits.
+export type DocKind = "View" | "SLO";
+
+// DocTool is shown under a builder's header, editing the document it is given through replace.
+export interface DocTool {
+  readonly kind: DocKind;
+  readonly tool: ComponentType<DocToolProps>;
+}
+
+// DocToolProps are the builder's document, as JSON, and what the builder knows that helps edit
+// it; replace swaps in a document of the same kind, with a note on what changed.
+export interface DocToolProps {
+  readonly doc: unknown;
+  readonly replace: (next: unknown, note: string) => void;
+  readonly fields: readonly string[];
+  readonly time: TimeSpec;
+}
+
+// Extras are the extensions' inputs and tools, as the mounted Shell holds them.
+export interface Extras {
+  readonly inputs?: readonly QueryInput[];
+  readonly tools?: readonly DocTool[];
 }
 
 // extend is base with extra's routes first, each in place of base's route at its path.
@@ -153,10 +216,22 @@ const shellKeys = ["time", "vs", "snap"];
 
 // routes are the mounted Shell's, which navigate resolves destinations against.
 let routes: readonly Route[] = [];
+let extras: Extras = {};
 const listeners = new Set<() => void>();
 
-export function mount(r: readonly Route[]): void {
+export function mount(r: readonly Route[], x: Extras = {}): void {
   routes = r;
+  extras = x;
+}
+
+// queryInputs are the mounted extensions' inputs to the Logs query.
+export function queryInputs(): readonly QueryInput[] {
+  return extras.inputs ?? [];
+}
+
+// docTools are the mounted extensions' tools for documents of kind.
+export function docTools(kind: DocKind): DocTool[] {
+  return (extras.tools ?? []).filter((t) => t.kind === kind);
 }
 
 export function routeFor(view: string): Route | undefined {
@@ -201,7 +276,12 @@ function subscribe(l: () => void): () => void {
 // baseline, the snapshot and, within one view, the params its route keeps. Arriving
 // from another view leaves a Back link to it.
 export function navigate(to: Destination): void {
-  const { view, ...fields } = to;
+  open(to.view, paramsOf(to));
+}
+
+// paramsOf is a destination's fields as its path's params, each variable its own.
+function paramsOf(to: Destination): Record<string, string> {
+  const { view: _, ...fields } = to;
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(fields)) {
     params[k] = typeof v === "string" ? v : JSON.stringify(v);
@@ -212,7 +292,18 @@ export function navigate(to: Destination): void {
       params[`var-${k}`] = v;
     }
   }
-  open(view, params);
+  return params;
+}
+
+// linkTo is a link that opens a destination over the page's range, made absolute, so it shows
+// the same window later.
+export function linkTo(dest: Destination): string {
+  const route = routeFor(dest.view);
+  const now = Date.now();
+  const at = (t: string) => new Date(resolve(t, now)).toISOString();
+  const [from = "now-1h", to = "now"] = locate(location.pathname).params["time"]?.split(",") ?? [];
+  const params = { ...paramsOf(dest), time: `${at(from)},${at(to)}` };
+  return route ? location.origin + pathOf(route, params) : location.href;
 }
 
 // navigateTo opens the view a route names, as navigate does, with its params: for a view the

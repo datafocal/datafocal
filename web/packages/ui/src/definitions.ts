@@ -183,6 +183,23 @@ const classified = (d: Imported): ReactNode =>
     d.notes?.map((n) => createElement("small", { key: n }, n)),
   );
 
+// useDryRun is the querier's check of content, null for none; going back to content already
+// checked, as Undo does, reads the check it had.
+export function useDryRun(
+  client: DataFocalClient,
+  content: string | null,
+): Answer<ImportDefinitionsResponse> {
+  const [checks] = useState(() => new Map<string, Promise<ImportDefinitionsResponse>>());
+  return useAnswer(content, async () => {
+    const key = content ?? "";
+    const check =
+      checks.get(key) ??
+      client.call("import_definitions", { content: key, dry_run: true }).then((r) => r.data);
+    checks.set(key, check);
+    return check;
+  });
+}
+
 // Checked is content's documents classified, with their previews, and its normalized YAML,
 // to save, or to export where the directory is read-only.
 export function Checked(p: {
@@ -192,10 +209,7 @@ export function Checked(p: {
   onSaved: () => void;
 }): ReactElement {
   const { client, content, file, onSaved } = p;
-  const dry = useAnswer(
-    content,
-    async () => (await client.call("import_definitions", { content, dry_run: true })).data,
-  );
+  const dry = useDryRun(client, content);
   const writable = useWritable(client);
   const [failed, setFailed] = useState<Error>();
   const save = () =>

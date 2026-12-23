@@ -20,16 +20,6 @@
   gap: 8px;
   margin-left: auto;
 }
-.views table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.views td,
-.views th {
-  padding: 6px 10px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
 /* A 12-column grid, a row of at least 60px per unit of a panel's height (panel.ts). */
 .vw-grid {
   display: grid;
@@ -74,48 +64,479 @@
 .vw-cell.stale {
   opacity: 0.6;
 }
-/* The builder: titled sections of fields, each panel's over its preview, beside the YAML. */
-.vw-builder {
+/* The list: a gallery of cards, each a thumbnail of its view's grid over its title. */
+.vw-count {
+  padding: 1px 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--raise);
+  border-radius: 99px;
+}
+.views > header > input[type="search"] {
+  width: 280px;
+}
+.vw-cards {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+}
+.vw-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.vw-card:hover,
+.vw-card:focus-within {
+  border-color: var(--line-2);
+  box-shadow: var(--shadow);
+}
+.vw-card.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.vw-open-card {
+  padding: 0;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.vw-thumb {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+  aspect-ratio: 2 / 1;
+  padding: 10px;
+  background: var(--panel-2);
+}
+.vw-thumb b {
+  position: relative;
+  overflow: hidden;
+  background: var(--raise);
+  border-radius: 3px;
+}
+/* Each kind's mark in its colour: a line for a chart, a block for a stat, rules for a list. */
+.vw-thumb b::after {
+  position: absolute;
+  inset: auto 6px 6px;
+  height: 40%;
+  content: "";
+  border-bottom: 2px solid var(--k);
+}
+.vw-thumb .vw-k-stat::after {
+  inset: 30% auto auto 6px;
+  width: 30%;
+  height: 22%;
+  background: var(--k);
+  border: 0;
+  opacity: 0.6;
+}
+.vw-thumb :is(.vw-k-table, .vw-k-lines, .vw-k-patterns)::after {
+  inset: 8px 6px;
+  height: auto;
+  background: repeating-linear-gradient(var(--k) 0 2px, transparent 2px 7px);
+  border: 0;
+  opacity: 0.45;
+}
+.vw-thumb .vw-k-slo::after {
+  inset: auto 6px 8px;
+  height: 3px;
+  background: var(--k);
+  border: 0;
+}
+.vw-k-timeseries {
+  --k: var(--cat-1);
+}
+.vw-k-stat {
+  --k: var(--cat-3);
+}
+.vw-k-table {
+  --k: var(--cat-4);
+}
+.vw-k-lines {
+  --k: var(--cat-2);
+}
+.vw-k-patterns {
+  --k: var(--cat-5);
+}
+.vw-k-slo {
+  --k: var(--ok);
+}
+.vw-pick {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  opacity: 0;
+}
+.vw-card:hover .vw-pick,
+.vw-card:focus-within .vw-pick,
+.vw-card.picked .vw-pick,
+.vw-cards:has(.picked) .vw-pick {
+  opacity: 1;
+}
+.vw-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px 12px;
+}
+.vw-card-title {
+  padding: 0;
+  font: 600 15px var(--sans);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+.vw-card-body code {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.vw-card-body p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.vw-card-body p i {
+  width: 8px;
+  height: 8px;
+  background: var(--k);
+  border-radius: 2px;
+}
+.vw-card-body p i:last-of-type {
+  margin-right: 6px;
+}
+.vw-card-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  visibility: hidden;
+}
+.vw-card:hover .vw-card-acts,
+.vw-card:focus-within .vw-card-acts {
+  visibility: visible;
+}
+.vw-bulk {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--r);
+}
+.vw-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  padding: 40px 20px;
+  color: var(--ink-2);
+  text-align: center;
+  border: 1px dashed var(--line-2);
+  border-radius: 12px;
+}
+.vw-empty h3 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--ink);
+}
+.vw-empty div {
+  display: flex;
+  gap: 8px;
+}
+/* The builder: the title and actions, the describe field, the variables' chips, and the
+   view's own grid beside the inspector. */
+.vw-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.vw-head > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
+}
+.vw-title {
+  min-width: 0;
+  padding: 2px 6px;
+  margin-left: -6px;
+  font: 650 22px var(--sans);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.vw-title:hover,
+.vw-title:focus {
+  background: var(--panel);
+  border-color: var(--line-2);
+}
+.vw-name {
+  width: 16ch;
+  font: 12px var(--mono);
+  color: var(--ink-3);
+}
+input.vw-name {
+  padding: 3px 6px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.vw-dirty {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--warn);
+}
+.vw-dirty::before {
+  width: 7px;
+  height: 7px;
+  content: "";
+  background: var(--warn);
+  border-radius: 50%;
+}
+.vw-err {
+  padding: 8px 12px;
+  margin: 0;
+  background: var(--err-soft);
+  border: 1px solid var(--err);
+  border-radius: var(--r);
+}
+.vw-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.vw-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.vw-vars .vw-label {
+  margin: 0;
+}
+.vw-chip {
+  padding: 3px 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 99px;
+}
+.vw-chip b {
+  font-weight: 500;
+  color: var(--ink);
+}
+.vw-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.vw-chip.vw-new {
+  border-style: dashed;
+}
+.vw-chip.vw-new::before {
+  content: "+ " / "";
+}
+.vw-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 14px;
   align-items: start;
 }
-.vw-builder fieldset {
+/* The canvas's rows are panel.ts's 70px unit less the gap, so a chart fits its cell. */
+.vw-canvas {
+  grid-auto-rows: 58px;
+  padding: 12px;
+  background: var(--panel-2);
+  border: 1px dashed var(--line-2);
+  border-radius: 10px;
+}
+.vw-edit {
+  position: relative;
+  cursor: pointer;
+}
+.vw-edit > .panel {
+  pointer-events: none;
+}
+.vw-edit h3 {
+  pointer-events: auto;
+  cursor: move;
+  user-select: none;
+}
+.vw-edit .panel > small {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.vw-edit.selected > .panel {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.vw-edit.added > .panel {
+  border-color: var(--insight);
+  box-shadow: 0 0 0 2px var(--insight-soft);
+}
+.vw-edit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.vw-grip {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  border-right: 2px solid var(--ink-3);
+  border-bottom: 2px solid var(--ink-3);
+  opacity: 0.6;
+}
+.vw-edit.selected .vw-grip {
+  border-color: var(--accent);
+  opacity: 1;
+}
+.vw-add {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+  cursor: pointer;
+  background: none;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r);
+}
+.vw-add::before {
+  content: "+ " / "";
+}
+.vw-insp {
+  position: sticky;
+  top: 12px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin: 0 0 12px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
-.vw-builder legend {
-  float: left;
-  width: 100%;
-  font: 600 11px var(--sans);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
-.vw-builder label {
+.vw-insp header {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+.vw-insp h4 {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+}
+.vw-insp label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.vw-insp label input,
+.vw-insp .slo-query {
+  font-size: 14px;
+  color: var(--ink);
+}
+.vw-insp .slo-query {
+  font: 12.5px var(--mono);
+}
+.vw-insp label.vw-check {
+  flex-direction: row;
+  align-items: center;
+  font-size: 13px;
   color: var(--ink-2);
 }
-.vw-builder fieldset > .vw-row + .vw-row {
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+.vw-choice {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
 }
-.vw-row > label:has(.slo-query),
-.vw-row > .vw-cell {
-  flex: 1 1 100%;
-}
-.vw-builder .slo-query {
+.vw-choice button {
   flex: 1;
-  font: 12px var(--mono);
+  min-height: 30px;
+  color: var(--ink-2);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
 }
-.vw-builder pre {
+.vw-choice button[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--raise);
+}
+.vw-choice[aria-label="Kind"] {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  overflow: visible;
+  border: 0;
+}
+.vw-choice[aria-label="Kind"] button {
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+}
+.vw-choice[aria-label="Kind"] button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.vw-cols {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 2px;
+  height: 22px;
+}
+.vw-cols button {
+  padding: 0;
+  cursor: pointer;
+  background: var(--raise);
+  border: 0;
+  border-radius: 2px;
+}
+.vw-cols button[aria-pressed="true"] {
+  background: var(--accent);
+}
+.vw-yaml {
+  max-height: 560px;
+  padding: 10px;
+  margin: 0;
   overflow: auto;
-  font: 12px / 1.5 var(--mono);
+  font: 12px / 1.55 var(--mono);
+  color: var(--ink-2);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+@media (max-width: 1000px) {
+  .vw-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vw-insp {
+    position: static;
+  }
 }
 .vw-hint {
   font-size: 12px;

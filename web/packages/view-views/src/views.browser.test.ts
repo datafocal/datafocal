@@ -1,5 +1,5 @@
 import { type FixtureClient, fixtureClient, type Requests, type ToolName } from "@datafocal/api";
-import { Shell } from "@datafocal/shell";
+import { type DocToolProps, type Extras, Shell } from "@datafocal/shell";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
@@ -28,8 +28,9 @@ afterAll(() => {
 
 type Answer = (tool: ToolName, req: Requests[ToolName]) => unknown;
 
-// render opens path on the engine's answers, or answer's to the requests it answers.
-function render(path: string, answer?: Answer) {
+// render opens path on the engine's answers, or answer's to the requests it answers, with
+// extras' inputs and tools.
+function render(path: string, answer?: Answer, extras: Extras = {}) {
   for (const a of fixtures?.used ?? []) {
     used.add(a); // a test rendering twice reads through two clients
   }
@@ -45,7 +46,7 @@ function render(path: string, answer?: Answer) {
     { path: "/ui/logs", view: () => null },
   ];
   root = createRoot(document.body.appendChild(document.createElement("div")));
-  root.render(createElement(Shell, { routes, client: fixtures }));
+  root.render(createElement(Shell, { routes, client: fixtures, extras }));
 }
 
 const queries = () => (fixtures?.sent ?? []).filter((s) => s.tool === "query");
@@ -70,26 +71,34 @@ const chart = (q: string) => ({
   result: series,
 });
 
-test("a built view is saved, then listed", async () => {
+test("a built view is saved, then opened", async () => {
   let saved = "";
+  const view = { ...sample.view, name: "gateway-errors", title: "Gateway errors", panels: [] };
   render(`${time}/mode=new`, (tool, req) => {
-    if ("dry_run" in req && req.dry_run === false) {
-      saved = req.content;
-      return { documents: [], content: "", saved: true };
+    if (tool === "import_definitions" && "dry_run" in req) {
+      saved = req.dry_run ? saved : req.content;
+      return { documents: [], content: "", saved: !req.dry_run };
     }
-    const added = { name: "gateway-errors", title: "Gateway errors", panels: 1 };
-    return tool === "list_views" && saved ? { views: [added], writable: true } : undefined;
+    // The canvas previews the panel as it is written; the saved view opens on no panels.
+    return tool === "query"
+      ? new Error("not drawn here")
+      : tool === "get_view"
+        ? { view }
+        : undefined;
   });
   await userEvent.fill(page.getByLabelText("Title"), "Gateway errors");
   await click("Add panel");
-  await userEvent.fill(page.getByLabelText("Query"), '{service="querier"} | status>=500');
+  const side = page.getByRole("complementary", { name: "Panel" });
+  await userEvent.click(side.getByRole("button", { name: "Lines" }));
+  await userEvent.fill(side.getByLabelText("Query"), '{service="querier"} | status>=500');
   await click("Save");
   await expect.poll(() => saved).not.toBe("");
   expect(JSON.parse(saved)).toMatchObject({
     metadata: { name: "gateway-errors" },
-    spec: { panels: [{ kind: "lines" }] },
+    spec: { panels: [{ kind: "lines", grid: { x: 0, y: 0, w: 6, h: 4 } }] },
   });
-  await expect.element(page.getByRole("button", { name: "gateway-errors" })).toBeVisible();
+  await expect.poll(() => decodeURIComponent(location.pathname)).toContain("/name=gateway-errors");
+  await expect.element(page.getByRole("heading", { name: "Gateway errors" })).toBeVisible();
 });
 
 test("changing a variable rewrites every panel, and its permalink reproduces them", async () => {
@@ -260,46 +269,64 @@ test("a lines panel shows each line's time and level, and a line opens in Logs o
 });
 
 test.each([
-  ["a Logs query", '{service="gateway"} |~ "timeout"', "lines"],
-  ["an AI view chart", "sum by (model) (sum_over_time({} | unwrap cost_usd [1h]))", "timeseries"],
+  ["a Logs query", '{service="gateway"} |~ "timeout"', "Lines"],
+  ["an AI view chart", "sum by (model) (sum_over_time({} | unwrap cost_usd [1h]))", "Time series"],
 ])("Add to view from %s opens the builder with its panel appended", async (_, query, kind) => {
-  render(`${time}/query=${encodeURIComponent(query)}`);
-  await click("querier");
-  const last = page.getByRole("group", { name: `Panel ${sample.view.panels.length + 1}` });
-  await expect.element(last.getByLabelText("Query")).toHaveValue(query);
-  await expect.element(last.getByLabelText("Kind")).toHaveValue(kind);
+  render(`${time}/query=${encodeURIComponent(query)}`, (tool, req) =>
+    tool === "query" && "q" in req && req.q === query ? new Error("not drawn here") : undefined,
+  );
+  await click("Querier");
+  const last = page.getByRole("button", { name: `Panel ${query}` });
+  await expect.element(last).toHaveAttribute("aria-pressed", "true");
+  const side = page.getByRole("complementary", { name: "Panel" });
+  await expect.element(side.getByLabelText("Query")).toHaveValue(query);
+  await expect
+    .element(side.getByRole("group", { name: "Kind" }).getByRole("button", { name: kind }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
 });
 
-test("a draft opens the builder with its title and panels, unsaved", async () => {
-  const draft = {
-    apiVersion: "datafocal/v1",
-    kind: "View",
-    metadata: { name: "gateway-errors", displayName: "Gateway errors" },
-    spec: {
-      panels: [
-        {
-          title: "Failures",
-          kind: "lines",
-          query: '{service="gateway"} |= "timeout"',
-          grid: { x: 0, y: 0, w: 12, h: 4 },
-        },
-      ],
-    },
-  };
+const draft = (title: string, query: string) => ({
+  apiVersion: "datafocal/v1",
+  kind: "View",
+  metadata: { name: "gateway-errors", displayName: title },
+  spec: { panels: [{ title, kind: "lines", query, grid: { x: 0, y: 0, w: 12, h: 4 } }] },
+});
+
+// A draft link opens the builder unsaved, and Share copies one back, unless it is too long
+// for a link.
+test.each([
+  ["a draft", draft("Failures", '{service="gateway"} |= "timeout"'), true],
+  [
+    "a draft too large to link",
+    draft("Failures", `{service="gateway"} |= "${"x".repeat(9000)}"`),
+    false,
+  ],
+])("%s opens the builder with its title and panels, unsaved, to share", async (_, doc, shared) => {
+  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   // The builder checks the draft and previews its panel, as it does any view it holds.
-  render(`${time}/mode=new/draft=${encodeURIComponent(JSON.stringify(draft))}`, (tool) => {
+  render(`${time}/mode=new/draft=${encodeURIComponent(JSON.stringify(doc))}`, (tool) => {
     if (tool === "import_definitions") {
       return { documents: [], content: "", saved: false };
     }
     return tool === "query" ? new Error("not drawn here") : undefined;
   });
-  const view = page.getByRole("group", { name: "View" });
-  await expect.element(view.getByLabelText("Title")).toHaveValue("Gateway errors");
-  const first = page.getByRole("group", { name: "Panel 1" });
-  await expect
-    .element(first.getByLabelText("Query"))
-    .toHaveValue('{service="gateway"} |= "timeout"');
-  await expect.element(first.getByLabelText("Kind")).toHaveValue("lines");
+  await expect.element(page.getByLabelText("Title").first()).toHaveValue("Failures");
+  await expect.element(page.getByRole("button", { name: "Panel Failures" })).toBeVisible();
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  const share = page.getByRole("button", { name: "Share" });
+  if (!shared) {
+    await expect.element(share).toBeDisabled();
+    await expect.element(share).toHaveAttribute("title", expect.stringContaining("too large"));
+    return;
+  }
+  await userEvent.click(share);
+  await expect.element(page.getByRole("button", { name: "Link copied" })).toBeVisible();
+  const link = new URL(String(copied.mock.calls[0]?.[0]));
+  expect(decodeURIComponent(link.pathname)).toBe(
+    `/ui/views/mode=new/draft=${JSON.stringify(doc)}/time=2026-07-27T00:00:00.000Z,2026-07-28T00:00:00.000Z`,
+  );
+  copied.mockRestore();
 });
 
 test("a panel expands to fill the window, runs an edited query, and closes back to the view", async () => {
@@ -331,4 +358,87 @@ test("a panel expands to fill the window, runs an edited query, and closes back 
   await expect.poll(() => decodeURIComponent(location.pathname)).not.toContain("/panel=");
   await expect.poll(titles).toEqual(["Requests"]);
   expect(document.querySelector("textarea")).toBeNull();
+});
+
+const none = () => undefined;
+// The gallery is a card per view; picking cards offers to export them together.
+test.each([
+  [
+    "a card says what the view holds, and picking it offers export",
+    none,
+    async () => {
+      const card = page.getByRole("article", { name: "Querier" });
+      await expect.element(card).toHaveTextContent("6 panels · 1 variable");
+      await userEvent.click(page.getByLabelText("Select querier"));
+      const picked = page.getByRole("group", { name: "Selected views" });
+      await expect.element(picked).toHaveTextContent("1 selected");
+      const urls = vi.spyOn(URL, "createObjectURL");
+      await userEvent.click(picked.getByRole("button", { name: "Export YAML" }));
+      const want = await fixtures?.call("export_definitions", { names: ["View/querier"] });
+      const file = urls.mock.calls[0]?.[0];
+      expect(file instanceof Blob && (await file.text())).toBe(want?.data.content);
+      await userEvent.click(picked.getByRole("button", { name: "Clear" }));
+      await expect.element(picked).not.toBeInTheDocument();
+    },
+  ],
+  [
+    "with no views, it says what a view is and offers to make one",
+    (tool: ToolName) => (tool === "list_views" ? { views: [], writable: true } : undefined),
+    async () => {
+      await expect.element(page.getByRole("heading", { name: "No views yet" })).toBeVisible();
+      // The empty state's own New view, after the header's.
+      await userEvent.click(page.getByRole("button", { name: "New view" }).last());
+      await expect.poll(() => location.pathname).toContain("/mode=new");
+    },
+  ],
+  [
+    "a search matching nothing says so",
+    (tool: ToolName) => (tool === "list_views" ? { views: [], writable: true } : undefined),
+    async () => {
+      await userEvent.fill(page.getByRole("searchbox", { name: "Search views" }), "zzz");
+      await expect.element(page.getByText("No views match.")).toBeVisible();
+    },
+  ],
+])("%s", async (_, answer, steps) => {
+  render(time, answer);
+  await steps();
+});
+
+// Fix is an extension's tool that replaces the view with one holding another panel.
+function Fix({ doc, replace }: DocToolProps) {
+  const panel = { title: "Added", kind: "stat", query: "q", grid: { x: 0, y: 99, w: 4, h: 2 } };
+  const add = () => {
+    // The panel goes last, after the sample's own, as an added one does.
+    const more: unknown = JSON.parse(
+      JSON.stringify(doc).replace(/\}\],"time"/, `},${JSON.stringify(panel)}],"time"`),
+    );
+    replace(more, "Added a stat panel.");
+  };
+  return createElement("button", { type: "button", onClick: add }, "Fix");
+}
+
+test("an extension's tool replaces the view, marking what it changed, until Undo", async () => {
+  const extras: Extras = {
+    tools: [
+      { kind: "View", tool: Fix },
+      { kind: "SLO", tool: () => "SLO tool" },
+    ],
+  };
+  // The replaced view is checked and its new panel previewed, as any edit is.
+  const answer: Answer = (tool, req) =>
+    tool === "query"
+      ? new Error("not drawn here")
+      : "dry_run" in req && req.content.includes('"Added"')
+        ? { documents: [], content: "", saved: false }
+        : undefined;
+  render(`${time}/name=querier/mode=edit`, answer, extras);
+  await expect.element(page.getByText("SLO tool")).not.toBeInTheDocument();
+  await click("Fix");
+  await expect.element(page.getByRole("status")).toHaveTextContent("Added a stat panel. Undo");
+  const added = page.getByRole("button", { name: "Panel Added" });
+  await expect.element(added).toHaveClass(/added/);
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  await click("Undo");
+  await expect.element(added).not.toBeInTheDocument();
+  await expect.element(page.getByText("Unsaved changes")).not.toBeInTheDocument();
 });

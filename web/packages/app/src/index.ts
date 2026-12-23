@@ -6,7 +6,15 @@ import {
   type DataFocalClient,
   type KeyedAnswer,
 } from "@datafocal/api";
-import { type Extension, extend, type Route, Shell } from "@datafocal/shell";
+import {
+  type DocTool,
+  type Extension,
+  type Extras,
+  extend,
+  type QueryInput,
+  type Route,
+  Shell,
+} from "@datafocal/shell";
 
 // delays are the milliseconds each tool's fixture answer takes, as ?delays=tool:ms,…, which the
 // perf scenarios set.
@@ -70,15 +78,19 @@ const routes: Route[] = [
   },
 ];
 
-// withExtensions is routes with those of each workspace package that has a src/extension.ts
-// exporting an Extension, a build carrying views of its own; this repository has none.
-async function withExtensions(): Promise<Route[]> {
+// withExtensions is routes, inputs and tools with those of each workspace package that has a
+// src/extension.ts exporting an Extension, a build carrying its own; this repository has none.
+async function withExtensions(): Promise<{ routes: Route[]; extras: Required<Extras> }> {
   const found = import.meta.glob<Extension>("../../*/src/extension.ts", { import: "extension" });
   let all = routes;
+  const extras: { inputs: QueryInput[]; tools: DocTool[] } = { inputs: [], tools: [] };
   for (const load of Object.values(found)) {
-    all = extend(all, await (await load()).routes());
+    const x = await load();
+    all = extend(all, await x.routes());
+    extras.inputs.push(...((await x.inputs?.()) ?? []));
+    extras.tools.push(...((await x.tools?.()) ?? []));
   }
-  return all;
+  return { routes: all, extras };
 }
 
 const root = document.getElementById("root");
@@ -86,5 +98,5 @@ if (!root) {
   throw new Error("index.html has no #root element");
 }
 createRoot(root).render(
-  createElement(Shell, { routes: await withExtensions(), client: await createClient() }),
+  createElement(Shell, { ...(await withExtensions()), client: await createClient() }),
 );

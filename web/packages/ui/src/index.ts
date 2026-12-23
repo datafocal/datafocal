@@ -35,6 +35,7 @@ export {
   pct,
   QueryField,
   sliCell,
+  useDryRun,
 } from "./definitions";
 export { duration } from "./duration";
 export {

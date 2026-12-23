@@ -100,7 +100,7 @@ const tr = (cells: readonly ReactNode[], i: number, cell = "td") =>
   );
 
 // table is rows of cells under head, as a panel's groups, patterns and lines are drawn.
-export const table = (label: string, rows: ReactNode[][], head?: string[]): ReactElement =>
+const table = (label: string, rows: ReactNode[][], head?: string[]): ReactElement =>
   rows.length === 0
     ? createElement("p", { className: "vw-hint", role: "status" }, "Nothing over this range.")
     : createElement(
@@ -173,6 +173,17 @@ export interface ViewPanelProps {
   readonly vars: Readonly<Record<string, string>> | undefined;
   // expanded is set for the panel drawn alone, filling the window, which has no Expand item.
   readonly expanded?: boolean;
+  // edit is set in the builder, which selects, moves and resizes the panel in place of its menu.
+  readonly edit?: Edit;
+}
+
+// Edit is a panel in the builder: whether it is selected, and what selecting it or pressing on
+// its title, to move it, or its corner, to resize it, does.
+interface Edit {
+  readonly selected: boolean;
+  readonly added: boolean;
+  readonly select: () => void;
+  readonly grab: (e: PointerEvent, how: "move" | "size") => void;
 }
 
 // useRead asks once shown, and again on a change while shown; until then the panel is stale.
@@ -221,6 +232,19 @@ async function read(
   return slos.find((s) => s.name === def.slo) ?? Promise.reject(new Error(`no SLO ${def.slo}`));
 }
 
+// menuItems expand a panel, open its query in Logs, as logs, and open the view's builder.
+function menuItems(p: ViewPanelProps, logs: string | undefined) {
+  const expand = () =>
+    navigate({ view: "views", name: p.view, panel: String(p.index), vars: p.vars ?? {} });
+  return [
+    ...(p.expanded ? [] : [{ label: "Expand", run: expand }]),
+    ...(logs
+      ? [{ label: "Open in Logs", run: () => navigate({ view: "logs", query: logs }) }]
+      : []),
+    { label: "Edit", run: () => navigate({ view: "views", name: p.view, mode: "edit" }) },
+  ];
+}
+
 // ViewPanel is one panel, read once it is within a screen of the view and again on a change
 // while it is, keeping its last answer; one off screen is stale until it comes back. Its menu
 // expands it to fill the window, opens its query in Logs, with the variables substituted, or
@@ -230,26 +254,53 @@ export function ViewPanel(p: ViewPanelProps): ReactNode {
   const { ref, on, width = p.panel.grid.w * column } = useCell(def.grid);
   const { answer, stale, asked } = useRead(p, on);
   const last = useLast(answer);
-  const logs = last && "canonical" in last ? last.canonical : undefined;
-  const expand = () =>
-    navigate({ view: "views", name: p.view, panel: String(p.index), vars: p.vars ?? {} });
-  const items = [
-    ...(p.expanded ? [] : [{ label: "Expand", run: expand }]),
-    ...(logs
-      ? [{ label: "Open in Logs", run: () => navigate({ view: "logs", query: logs }) }]
-      : []),
-    { label: "Edit", run: () => navigate({ view: "views", name: p.view, mode: "edit" }) },
-  ];
   const body =
     answer instanceof Error
       ? createElement(Failure, { what: "Failed", message: answer.message })
       : last
         ? draw(def, last, width)
         : asked && "Loading…";
+  if (p.edit) {
+    return createElement(Editing, { edit: p.edit, def, index: p.index, cell: ref, body });
+  }
+  const items = menuItems(p, last && "canonical" in last ? last.canonical : undefined);
   const menu = createElement(Menu, { label: `${def.title} actions`, sections: [{ items }] });
   return createElement(
     "div",
     { ref, className: stale ? "vw-cell stale" : "vw-cell" },
     createElement(Panel, { title: def.title }, menu, body),
+  );
+}
+
+// Editing is a panel in the builder, which selects it, or moves or resizes it from its corner.
+function Editing(p: {
+  edit: Edit;
+  def: PanelDef;
+  index: number;
+  cell: (el: HTMLDivElement | null) => void;
+  body: ReactNode;
+}): ReactElement {
+  const { edit, def } = p;
+  const state = edit.selected ? " selected" : edit.added ? " added" : "";
+  const grip = createElement("span", {
+    className: "vw-grip",
+    "aria-hidden": true,
+    onPointerDown: (e: PointerEvent) => (e.stopPropagation(), edit.grab(e, "size")),
+  });
+  return createElement(
+    "div",
+    {
+      ref: p.cell,
+      className: `vw-cell vw-edit${state}`,
+      role: "button",
+      tabIndex: 0,
+      "aria-label": `Panel ${def.title || p.index + 1}`,
+      "aria-pressed": edit.selected,
+      onClick: edit.select,
+      onKeyDown: (e: KeyboardEvent) => e.key === "Enter" && edit.select(),
+      onPointerDown: (e: PointerEvent) => edit.grab(e, "move"),
+    },
+    createElement(Panel, { title: def.title }, createElement("small", null, def.kind), p.body),
+    grip,
   );
 }

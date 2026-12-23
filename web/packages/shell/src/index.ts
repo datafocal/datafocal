@@ -15,6 +15,7 @@ import "./shell.css";
 import { FocusPanel, type FocusTarget } from "./focus";
 import { Presets, RangeText } from "./range";
 import {
+  type Extras,
   mount,
   navigate,
   permalink,
@@ -27,6 +28,7 @@ import {
   type View,
 } from "./url";
 
+export { DocTools } from "./tools";
 export { Compare, describeBaseline } from "./compare";
 export { type Drill, DrillChips, useDrill } from "./drill";
 export { around, type Pivot, Pivots, pivotsOf, type Subject, traceable, traceOf } from "./pivot";
@@ -35,12 +37,22 @@ export {
   type Baseline,
   baselineRange,
   type Destination,
+  type DocKind,
+  type DocTool,
+  type DocToolProps,
   type Extension,
+  type Extras,
   extend,
   type FieldAction,
   fieldActions,
+  type InputContext,
+  InputError,
+  type InputResult,
+  linkTo,
   navigate,
   navigateTo,
+  type QueryInput,
+  queryInputs,
   resolve,
   type Route,
   type TimeRange,
@@ -56,6 +68,8 @@ export {
 export interface ShellProps {
   readonly routes: readonly Route[];
   readonly client: DataFocalClient;
+  // extras are the extensions' inputs and tools for the built-in views.
+  readonly extras?: Extras;
 }
 
 interface RailEntry {
@@ -294,8 +308,8 @@ function usePanel(route: Route | undefined) {
 
 // Shell lays out the rail, the top bar, the view routed at the page's path (or the first
 // route's on any other path), and the evidence drawer or Focus.
-export function Shell({ routes, client }: ShellProps): ReactElement {
-  mount(routes);
+export function Shell({ routes, client, extras }: ShellProps): ReactElement {
+  mount(routes, extras);
   const rail = useMemo(() => railOf(routes), [routes]);
   const { route } = useLocation();
   const { evidence, focused, focus, context } = usePanel(route);
