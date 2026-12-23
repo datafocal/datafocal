@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,16 +18,17 @@ import (
 )
 
 const (
-	roleTool      = "tool"
-	fieldType     = "type"
-	fieldID       = "id"
-	fieldModel    = "model"
-	fieldName     = "name"
-	fieldToolName = "tool_name"
-	fieldSkill    = "skill"
-	fieldMemoryOp = "memory_op"
-	fieldPath     = "path"
-	dirMemories   = "memories"
+	roleTool        = "tool"
+	fieldType       = "type"
+	fieldID         = "id"
+	fieldModel      = "model"
+	fieldName       = "name"
+	fieldToolName   = "tool_name"
+	fieldToolCallID = "tool_call_id"
+	fieldSkill      = "skill"
+	fieldMemoryOp   = "memory_op"
+	fieldPath       = "path"
+	dirMemories     = "memories"
 )
 
 var agentName = strings.NewReplacer("_", "", ".", "", "-", "")
@@ -74,7 +76,7 @@ func classifyAgent(name string) agentField {
 	f := agentField{kind: contentKind(name), definitions: toolDefinitions.MatchString(name)}
 	switch {
 	case strings.HasSuffix(key, "callid"), strings.HasSuffix(key, "tooluseid"):
-		f.alias = "tool_call_id"
+		f.alias = fieldToolCallID
 	case runName.MatchString(key):
 		f.alias = "run_id"
 	case strings.HasSuffix(key, "role"):
@@ -107,7 +109,7 @@ func (c *carrier) agentFields(path string, r segment.Record, state *memory) segm
 		f := c.field(col.Name)
 		messages = messages || f.kind != ""
 		calls = calls || f.call
-		evidence = evidence || f.context || f.alias == "tool_call_id" || f.alias == fieldToolName
+		evidence = evidence || f.context || f.alias == fieldToolCallID || f.alias == fieldToolName
 		if f.alias == "run_id" {
 			runs = append(runs, col)
 			continue
@@ -527,11 +529,15 @@ func (c *carrier) runFields(path string, r segment.Record, state *memory) segmen
 			run, ok = column(r, "run_id")
 		}
 	}
+	id := ""
+	if ok {
+		state.remember("run", []segment.Column{run})
+		id = value.Format(run.Type, run.Value)
+	}
+	r = c.syntheticCallID(r, id)
 	if !ok {
 		return r
 	}
-	state.remember("run", []segment.Column{run})
-	id := value.Format(run.Type, run.Value)
 	if marked, before, after := c.compactionMarker(r); marked {
 		return markCompaction(r, state, id, before, after)
 	}
@@ -648,4 +654,38 @@ var afterCompactionColumn = segment.Column{Name: "after_compaction", Type: value
 
 func compactionTokens(r segment.Record, n float64) segment.Record {
 	return llm.Set(r, segment.Column{Name: "compaction_tokens", Type: value.TypeFloat, Value: value.Value{Float: n}})
+}
+
+// syntheticCallID gives a tool call with no call id of its own a deterministic tool_call_id,
+// so mixed-source tool queries that filter on tool_call_id count it.
+func (c *carrier) syntheticCallID(r segment.Record, runID string) segment.Record {
+	if _, held := column(r, fieldToolCallID); held {
+		return r
+	}
+	for _, col := range r.Columns {
+		if col.Name == fieldToolName || c.field(col.Name).alias != fieldToolName {
+			continue
+		}
+		prefix := ""
+		if at := strings.LastIndex(col.Name, "."); at >= 0 {
+			prefix = col.Name[:at+1]
+		}
+		if _, held := column(r, prefix+fieldID); held {
+			return r
+		}
+		step := ""
+		if s, ok := column(r, "step_index"); ok {
+			step = value.Format(s.Type, s.Value)
+		}
+		els := elements(col)
+		ids := make([]value.Value, len(els))
+		for i := range els {
+			ids[i] = value.Value{String: runID + ":" + step + ":" + strconv.Itoa(i)}
+		}
+		if col.Type.Repeated() {
+			return llm.Set(r, segment.Column{Name: fieldToolCallID, Type: value.TypeString | value.TypeRepeated, Value: value.Value{List: ids}})
+		}
+		return textField(r, fieldToolCallID, ids[0].String)
+	}
+	return r
 }
