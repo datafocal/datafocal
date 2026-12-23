@@ -56,7 +56,7 @@ const scenarios: Record<string, Scenario> = {
   },
   "/ui/views": {
     path: `/ui/views/${factory}`,
-    ready: 'table[aria-label="Views"] tbody tr, .vw-cell, .vw-builder form',
+    ready: ".vw-card-title, .vw-cell, .vw-add",
   },
   "/ui/trace": {
     path: `/ui/trace/${factory}/field=sessionId/traceId=842e33af-9917-f20e-e46e-5bec950ddc23/where=${encodeURIComponent('service="workspace"')}`,
@@ -96,10 +96,23 @@ interface Page {
   click?: string;
   shows?: string;
 }
-// Unset, PREVIEW_PAGES is every scenario's route, named for its view.
+// states are the pages past a route's first: a view, and its builder new, editing, with a
+// panel selected and with its YAML open.
+const edit = { path: "/ui/views/name=querier/mode=edit", ready: ".vw-edit" };
+const states: Page[] = [
+  { name: "views-view", path: "/ui/views/name=querier" },
+  { name: "views-new", path: "/ui/views/mode=new", ready: ".vw-add" },
+  { name: "views-edit", ...edit },
+  { name: "views-edit-panel", ...edit, click: ".vw-edit >> nth=2", shows: ".vw-insp" },
+  { name: "views-edit-yaml", ...edit, click: 'button:text-is("YAML")', shows: ".vw-yaml" },
+];
+// Unset, PREVIEW_PAGES is every scenario's route, named for its view, then the states.
 const pages: Page[] = process.env["PREVIEW_PAGES"]
   ? JSON.parse(process.env["PREVIEW_PAGES"])
-  : Object.keys(scenarios).map((path) => ({ name: path.slice("/ui/".length), path }));
+  : [
+      ...Object.keys(scenarios).map((path) => ({ name: path.slice("/ui/".length), path })),
+      ...states,
+    ];
 const out = process.env["PREVIEW_OUT"] ?? ".";
 const dist = new URL("../dist/", import.meta.url).pathname;
 

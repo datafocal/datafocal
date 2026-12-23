@@ -53,20 +53,6 @@
     }
   },
   {
-    "tool": "import_definitions",
-    "req": {
-      "content": "{\"apiVersion\":\"datafocal/v1\",\"kind\":\"View\",\"metadata\":{\"name\":\"gateway-errors\",\"displayName\":\"Gateway errors\"},\"spec\":{\"time\":{\"from\":\"2026-07-27T00:00:00Z\",\"to\":\"2026-07-28T00:00:00Z\"},\"variables\":[],\"panels\":[]}}",
-      "dry_run": true
-    }
-  },
-  {
-    "tool": "import_definitions",
-    "req": {
-      "content": "{\"apiVersion\":\"datafocal/v1\",\"kind\":\"View\",\"metadata\":{\"name\":\"gateway-errors\",\"displayName\":\"Gateway errors\"},\"spec\":{\"time\":{\"from\":\"2026-07-27T00:00:00Z\",\"to\":\"2026-07-28T00:00:00Z\"},\"variables\":[],\"panels\":[{\"kind\":\"lines\",\"query\":\"\",\"grid\":{\"x\":0,\"y\":0,\"w\":6,\"h\":4}}]}}",
-      "dry_run": true
-    }
-  },
-  {
     "tool": "query",
     "req": {
       "q": "sum by (status) (count_over_time({service=\"querier\", path=\"$path\"} | status>0 [5m]))",
@@ -215,24 +201,6 @@
       "vars": {
         "path": "/healthz"
       }
-    }
-  },
-  {
-    "tool": "query",
-    "req": {
-      "q": "{service=\"querier\"} | status>=500",
-      "time": {
-        "from": "2026-07-27T00:00:00Z",
-        "to": "2026-07-28T00:00:00Z"
-      },
-      "vars": {}
-    }
-  },
-  {
-    "tool": "import_definitions",
-    "req": {
-      "content": "{\"apiVersion\":\"datafocal/v1\",\"kind\":\"View\",\"metadata\":{\"name\":\"gateway-errors\",\"displayName\":\"Gateway errors\"},\"spec\":{\"time\":{\"from\":\"2026-07-27T00:00:00Z\",\"to\":\"2026-07-28T00:00:00Z\"},\"variables\":[],\"panels\":[{\"kind\":\"lines\",\"query\":\"{service=\\\"querier\\\"} | status>=500\",\"grid\":{\"x\":0,\"y\":0,\"w\":6,\"h\":4}}]}}",
-      "dry_run": true
     }
   }
 ]

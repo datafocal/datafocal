@@ -7,7 +7,7 @@ import {
   type SearchRequest,
   ToolError,
 } from "@datafocal/api";
-import { navigate, Shell } from "@datafocal/shell";
+import { type Extras, InputError, navigate, type QueryInput, Shell } from "@datafocal/shell";
 import axe from "axe-core";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -172,15 +172,20 @@ const counted = countingClient(client);
 history.replaceState(null, "", "/ui/logs");
 const el = document.body.appendChild(document.createElement("div"));
 el.style.height = "600px";
-createRoot(el).render(
-  createElement(Shell, {
-    routes: [
-      { path: "/ui/logs", view: LogsView, keep: ["by"] },
-      { path: "/ui/resources", view: () => createElement("p", null, "Resources") },
-    ],
-    client: counted,
-  }),
-);
+const root = createRoot(el);
+// mount renders the shell, with extras' inputs and tools.
+const mount = (extras: Extras = {}) =>
+  root.render(
+    createElement(Shell, {
+      routes: [
+        { path: "/ui/logs", view: LogsView, keep: ["by"] },
+        { path: "/ui/resources", view: () => createElement("p", null, "Resources") },
+      ],
+      client: counted,
+      extras,
+    }),
+  );
+mount();
 // Every call reaches the fixtures through a loader, which sends each once, a frame's at once.
 afterEach(async () => {
   expect(await counted.faults(), "each call sent once, a frame's at once").toEqual([]);
@@ -571,4 +576,89 @@ test("The volume's bars are five minutes wide over a day and an hour wide over a
     await expect.poll(() => asked(span, bins)).toBe(true);
   }
   calls.mockRestore();
+});
+
+// phrase is an extension's input: "db-3" reads as that service's lines, and anything else
+// fails with a query to finish by hand.
+const ran: string[] = [];
+const phrase: QueryInput = {
+  label: "Phrase",
+  icon: "✦",
+  placeholder: "Say what to find",
+  run: async (text, { fields, time }) => {
+    ran.push(`${text} over ${fields.join(",")} from ${time.from}`);
+    if (text === "db-3") {
+      return { query: '{service="db-3"}', note: "Read as db-3's lines." };
+    }
+    throw new InputError("That can't be read as a query.", { draft: '{service=""}' });
+  },
+};
+const inputBar = () => document.querySelector(".qbar");
+const query = () => document.querySelector<HTMLInputElement>("[aria-label=Query]")?.value;
+const phraseIt = async (text: string) => {
+  await userEvent.click(page.getByRole("button", { name: "✦ Phrase" }));
+  await userEvent.fill(page.getByLabelText("Phrase"), text);
+  await userEvent.keyboard("{Enter}");
+};
+
+test.each([
+  [
+    "With no input registered, the bar is the query and the LogQL it ran as",
+    {},
+    async () => {
+      expect(page.getByRole("group", { name: "Input" }).query()).toBeNull();
+      await expect
+        .poll(() => inputBar()?.querySelector(".q-call")?.textContent)
+        .toBe('LogQL {service=~".+"} |~ "(?i)db-3"');
+    },
+  ],
+  [
+    "An input's text runs as the query it writes, with its note in place of the LogQL, until Undo",
+    { inputs: [phrase] },
+    async () => {
+      await phraseIt("db-3");
+      await expect
+        .poll(() => decodeURIComponent(location.pathname))
+        .toContain('query={service="db-3"}');
+      await expect.poll(query).toBe('{service="db-3"}');
+      expect(ran.at(-1)).toMatch(/^db-3 over trace_id,duration_ms from \S+/);
+      const note = page.getByText("Read as db-3's lines.");
+      await expect.element(note).toBeInTheDocument();
+      expect(inputBar()?.querySelector(".q-call")).toBeNull();
+      expect((await axe.run(inputBar() ?? el)).violations).toEqual([]);
+      await userEvent.click(page.getByRole("button", { name: "Undo" }));
+      await expect.poll(() => decodeURIComponent(location.pathname)).toContain("query=db-3");
+      await expect.element(note).not.toBeInTheDocument();
+    },
+  ],
+  [
+    "Edit on the note goes back to the input's text",
+    { inputs: [phrase] },
+    async () => {
+      await phraseIt("db-3");
+      await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
+      await expect.element(page.getByLabelText("Phrase")).toHaveValue("db-3");
+    },
+  ],
+  [
+    "An input that fails says why and offers its draft to finish by hand",
+    { inputs: [phrase] },
+    async () => {
+      await phraseIt("the slow ones");
+      const alert = page.getByRole("alert");
+      await expect.element(alert).toHaveTextContent("That can't be read as a query.");
+      expect((await axe.run(inputBar() ?? el)).violations).toEqual([]);
+      await userEvent.click(alert.getByRole("button", { name: "Edit query" }));
+      await expect.poll(query).toBe('{service=""}');
+      expect(decodeURIComponent(location.pathname)).toContain("query=db-3");
+    },
+  ],
+])("%s", async (_, extras: Extras, steps) => {
+  mount(extras);
+  navigate({ view: "logs", query: "db-3", mode: "lines" });
+  try {
+    await steps();
+  } finally {
+    mount();
+  }
 });

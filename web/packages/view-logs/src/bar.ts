@@ -1,5 +1,6 @@
 import type { ToolCall } from "@datafocal/api";
 import { suggest, tokenize } from "@datafocal/query";
+import { InputError, type QueryInput, queryInputs, useQueryRange } from "@datafocal/shell";
 import { Show } from "@datafocal/ui";
 import { compile, isPlain, terms } from "./search";
 import { createElement, type ReactElement, type ReactNode, useId, useState } from "react";
@@ -87,10 +88,19 @@ function Ran({ query, call }: { query: string; call: ToolCall | undefined }): Re
     : null;
 }
 
-// QueryBar edits and runs a LogQL query, with the tool call it compiled to, the error it
+// BoxProps are a bar's, with what leads the box, what replaces its line underneath, and the
+// text it starts from.
+interface BoxProps extends QueryBarProps {
+  readonly lead: ReactNode;
+  readonly below: ReactNode;
+  readonly initial: string;
+}
+
+// QueryBox edits and runs a LogQL query, with the tool call it compiled to, the error it
 // failed with, or what a mistyped comparison meant, as one line underneath.
-export function QueryBar({ query, fields, call, error, onRun }: QueryBarProps): ReactElement {
-  const [q, setQ] = useState(query);
+function QueryBox(p: BoxProps): ReactElement {
+  const { query, fields, call, error, onRun } = p;
+  const [q, setQ] = useState(p.initial);
   const [cursor, setCursor] = useState(query.length);
   const list = useId();
   const head = q.slice(0, cursor).replace(/[A-Za-z_][\w.]*$/, "");
@@ -111,32 +121,208 @@ export function QueryBar({ query, fields, call, error, onRun }: QueryBarProps): 
     },
     createElement(
       "div",
-      { className: "q-in" },
-      createElement(Highlight, { q, fault: q === query ? faultAt(error) : undefined }),
-      createElement("input", {
-        value: q,
-        list,
-        spellCheck: false,
-        "aria-label": "Query",
-        placeholder:
-          'Search: timeout -healthz service:querier level:error "pool exhausted" · or LogQL {…}',
-        onChange: edit,
-        onSelect: edit,
-      }),
+      { className: "q-row" },
+      p.lead,
+      createElement(
+        "div",
+        { className: "q-in" },
+        createElement(Highlight, { q, fault: q === query ? faultAt(error) : undefined }),
+        createElement("input", {
+          value: q,
+          list,
+          spellCheck: false,
+          "aria-label": "Query",
+          placeholder:
+            'Search: timeout -healthz service:querier level:error "pool exhausted" · or LogQL {…}',
+          onChange: edit,
+          onSelect: edit,
+        }),
+      ),
     ),
     createElement(
       "datalist",
       { id: list },
       words.map((w) => createElement("option", { key: w, value: head + w + q.slice(cursor) })),
     ),
-    hint
-      ? createElement("p", { className: "q-call q-hint" }, hint)
-      : error
-        ? createElement(
-            "div",
-            { className: "q-call" },
-            createElement(Show, { answer: error, render: () => null }),
-          )
-        : createElement(Ran, { query, call }),
+    p.below ??
+      (hint
+        ? createElement("p", { className: "q-call q-hint" }, hint)
+        : error
+          ? createElement(
+              "div",
+              { className: "q-call" },
+              createElement(Show, { answer: error, render: () => null }),
+            )
+          : createElement(Ran, { query, call })),
   );
+}
+
+// Made is a query an input wrote: its note, the query before it, and the input and text.
+interface Made {
+  readonly note: string;
+  readonly query: string;
+  readonly previous: string;
+  readonly input: number;
+  readonly text: string;
+}
+
+// Alert says why an input gave no query, offering the draft it had to finish by hand.
+function Alert(p: { failed: Error; edit: (draft: string) => void }): ReactElement {
+  const o = p.failed instanceof InputError ? p.failed.options : {};
+  return createElement(
+    "div",
+    { className: o.notice ? "q-alert notice" : "q-alert", role: o.notice ? "status" : "alert" },
+    createElement("p", null, createElement("b", null, p.failed.message)),
+    o.detail && createElement("p", null, o.detail),
+    o.draft && createElement("pre", null, o.draft),
+    o.draft !== undefined &&
+      createElement(
+        "button",
+        { type: "button", className: "tbtn", onClick: () => p.edit(o.draft ?? "") },
+        "Edit query",
+      ),
+  );
+}
+
+// useInputs runs the text of the extensions' input i, holding the query it made, or why not.
+function useInputs(p: QueryBarProps) {
+  const time = useQueryRange();
+  const [input, setInput] = useState(-1);
+  const [text, setText] = useState("");
+  const [seed, setSeed] = useState<string>();
+  const [made, setMade] = useState<Made>();
+  const [failed, setFailed] = useState<Error>();
+  const [running, setRunning] = useState<AbortController>();
+  const run = () => {
+    const into = queryInputs()[input];
+    if (!into || text.trim() === "" || running) {
+      return;
+    }
+    const c = new AbortController();
+    setRunning(c);
+    setFailed(undefined);
+    into
+      .run(text, { time, fields: p.fields, signal: c.signal })
+      .then(
+        (r) => {
+          if (!c.signal.aborted) {
+            setMade({ note: r.note ?? "", query: r.query, previous: p.query, input, text });
+            setInput(-1);
+            setSeed(undefined);
+            p.onRun(r.query);
+          }
+        },
+        (e: unknown) =>
+          c.signal.aborted || setFailed(e instanceof Error ? e : new Error(String(e))),
+      )
+      .finally(() => setRunning((r) => (r === c ? undefined : r)));
+  };
+  const cancel = () => (running?.abort(), setRunning(undefined));
+  const pick = (i: number) => (setInput(i), setFailed(undefined));
+  const edit = (draft: string) => (setFailed(undefined), setInput(-1), setSeed(draft));
+  const undo = (m: Made) => (setMade(undefined), p.onRun(m.previous));
+  const back = (m: Made) => (setMade(undefined), setInput(m.input), setText(m.text));
+  return { input, text, setText, seed, made, failed, running, run, cancel, pick, edit, undo, back };
+}
+
+const link = (text: string, onClick: () => void) =>
+  createElement("button", { type: "button", className: "x-link", onClick }, text);
+
+type Inputs = ReturnType<typeof useInputs>;
+
+// Modes switches between the query and each extension's input.
+function Modes({ inputs, s }: { inputs: readonly QueryInput[]; s: Inputs }): ReactElement {
+  const choice = (i: number, label: string) =>
+    createElement(
+      "button",
+      { key: i, type: "button", "aria-pressed": s.input === i, onClick: () => s.pick(i) },
+      label,
+    );
+  return createElement(
+    "div",
+    { className: "q-modes", role: "group", "aria-label": "Input" },
+    choice(-1, "Query"),
+    inputs.map((x, i) => choice(i, x.icon ? `${x.icon} ${x.label}` : x.label)),
+  );
+}
+
+// Below is why the input failed, or the note on the query it made, while that query shows.
+function Below(p: { inputs: readonly QueryInput[]; s: Inputs; query: string }): ReactNode {
+  const { s } = p;
+  if (s.failed) {
+    return createElement(Alert, { failed: s.failed, edit: s.edit });
+  }
+  const made = s.made;
+  if (!made || made.query !== p.query) {
+    return undefined;
+  }
+  const icon = p.inputs[made.input]?.icon;
+  return createElement(
+    "p",
+    { className: "q-note" },
+    icon && `${icon} `,
+    made.note,
+    " ",
+    link("Undo", () => s.undo(made)),
+    " · ",
+    link("Edit", () => s.back(made)),
+  );
+}
+
+// TextForm is an input's text, run on submit.
+function TextForm(p: { into: QueryInput; s: Inputs; lead: ReactNode; below: ReactNode }) {
+  const { into, s } = p;
+  return createElement(
+    "form",
+    {
+      className: "qbar",
+      onSubmit: (e: { preventDefault: () => void }) => (e.preventDefault(), s.run()),
+    },
+    createElement(
+      "div",
+      { className: "q-row" },
+      p.lead,
+      createElement(
+        "div",
+        { className: "q-in q-text" },
+        createElement("input", {
+          value: s.text,
+          "aria-label": into.label,
+          placeholder: into.placeholder,
+          disabled: s.running !== undefined,
+          onChange: (e: { target: { value: string } }) => s.setText(e.target.value),
+        }),
+      ),
+      s.running &&
+        createElement(
+          "span",
+          { className: "q-running", role: "status" },
+          "Running… ",
+          link("Cancel", s.cancel),
+        ),
+    ),
+    p.below,
+  );
+}
+
+// QueryBar is the query box, and where an extension adds inputs, a switch between the query
+// and each input, whose text becomes the query, with a note on it and Undo.
+export function QueryBar(p: QueryBarProps): ReactElement {
+  const inputs = queryInputs();
+  const s = useInputs(p);
+  const lead = inputs.length > 0 && createElement(Modes, { inputs, s });
+  const below = createElement(Below, { inputs, s, query: p.query });
+  const into = inputs[s.input];
+  if (into) {
+    return createElement(TextForm, { into, s, lead, below });
+  }
+  const initial = s.seed ?? p.query;
+  const shown = s.failed || (s.made && s.made.query === p.query) ? below : undefined;
+  return createElement(QueryBox, {
+    key: `${p.query}\n${initial}`,
+    ...p,
+    lead,
+    below: shown,
+    initial,
+  });
 }

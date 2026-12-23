@@ -1,6 +1,6 @@
 import type { AggregateResponse, DataFocalClient, Selector, TimeSpec } from "@datafocal/api";
 import { suggest } from "@datafocal/query";
-import { navigate, resolve, useParams, useQueryRange } from "@datafocal/shell";
+import { DocTools, navigate, resolve, useParams, useQueryRange } from "@datafocal/shell";
 import {
   Checked,
   type Choice,
@@ -315,6 +315,10 @@ function alerting(f: Fields): ReactNode[] {
   ];
 }
 
+// fieldNames are the fields counts ranked, none until they are.
+const fieldNames = (counts: ReturnType<typeof useCounts>) =>
+  counts instanceof Error || counts === undefined ? [] : counts.fields.map((s) => s.name);
+
 // Builder is an SLO's form, its name and service, SLI, objective, grouping and alerts,
 // beside its classification, status over the last 24 hours and normalized YAML. Without name
 // it builds a new SLO, from the query param when given.
@@ -337,6 +341,8 @@ export function Builder(p: { client: DataFocalClient; name: string | undefined }
     "div",
     { className: "slos slo-builder" },
     createElement("header", null, createElement("h2", null, name ? `Edit ${name}` : "New SLO")),
+    doc !== undefined &&
+      createElement(DocTools, { kind: "SLO", doc, fields: fieldNames(counts), time, set }),
     doc === undefined
       ? createElement(Show<unknown>, { answer: loaded, render: () => null })
       : createElement(

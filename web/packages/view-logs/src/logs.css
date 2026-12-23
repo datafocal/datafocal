@@ -667,3 +667,71 @@ mark {
   margin: 12px 20px;
   color: var(--ink-2);
 }
+/* The query box beside the switch between it and an extension's inputs. */
+.q-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.q-row > .q-in {
+  flex: 1;
+}
+.q-modes {
+  display: flex;
+  height: 34px;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+}
+.q-modes button {
+  padding: 0 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+.q-modes button[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--raise);
+}
+.q-text input {
+  font: 14px var(--sans);
+  color: var(--ink);
+  background: var(--panel);
+}
+.q-text input:focus-visible {
+  outline-color: var(--insight);
+}
+.q-running {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.q-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.q-alert {
+  padding: 8px 12px;
+  margin-top: 6px;
+  font-size: 13px;
+  background: var(--err-soft);
+  border: 1px solid var(--err);
+  border-radius: var(--r);
+}
+.q-alert.notice {
+  background: var(--panel-2);
+  border-color: var(--line-2);
+}
+.q-alert p {
+  margin: 0 0 4px;
+}
+.q-alert pre {
+  margin: 4px 0 8px;
+  font: 12px var(--mono);
+  white-space: pre-wrap;
+}

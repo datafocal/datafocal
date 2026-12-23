@@ -73,7 +73,8 @@ type ListViewsRequest struct {
 	Query string `json:"query,omitempty" jsonschema:"text the view's name or title contains, ignoring case"`
 }
 
-// ListViewsResponse is the saved views by name, each with its panel count.
+// ListViewsResponse is the saved views by name, each with its panel and variable counts and
+// its panels' layout.
 type ListViewsResponse struct {
 	Views []ViewSummary `json:"views"`
 	// Writable is whether import_definitions can save into the definitions directory.
@@ -81,9 +82,21 @@ type ListViewsResponse struct {
 }
 
 type ViewSummary struct {
-	Name   string `json:"name"`
-	Title  string `json:"title"`
-	Panels int    `json:"panels"`
+	Name      string `json:"name"`
+	Title     string `json:"title"`
+	Panels    int    `json:"panels"`
+	Variables int    `json:"variables"`
+	// Layout is each panel's kind and place on the 12-column grid, in panel order.
+	Layout []ViewBox `json:"layout"`
+}
+
+// ViewBox is a panel's kind and its place on the grid.
+type ViewBox struct {
+	Kind string `json:"kind"`
+	X    int    `json:"x"`
+	Y    int    `json:"y"`
+	W    int    `json:"w"`
+	H    int    `json:"h"`
 }
 
 type GetViewRequest struct {
@@ -207,10 +220,19 @@ func (t toolSet) ListViews(ctx context.Context, req ListViewsRequest) (query.Env
 	q := strings.ToLower(req.Query)
 	for _, v := range t.SLOs.Views() {
 		if strings.Contains(strings.ToLower(v.Name), q) || strings.Contains(strings.ToLower(v.Title), q) {
-			resp.Views = append(resp.Views, ViewSummary{Name: v.Name, Title: v.Title, Panels: len(v.Panels)})
+			resp.Views = append(resp.Views, summarize(v))
 		}
 	}
 	return sloEnvelope(snap, t.SLOs.Version(), 1, resp), nil
+}
+
+// summarize is v's entry in list_views.
+func summarize(v definitions.View) ViewSummary {
+	layout := make([]ViewBox, len(v.Panels))
+	for i, p := range v.Panels {
+		layout[i] = ViewBox{Kind: p.Kind, X: p.Grid.X, Y: p.Grid.Y, W: p.Grid.W, H: p.Grid.H}
+	}
+	return ViewSummary{Name: v.Name, Title: v.Title, Panels: len(v.Panels), Variables: len(v.Variables), Layout: layout}
 }
 
 func (t toolSet) GetView(ctx context.Context, req GetViewRequest) (query.Envelope[GetViewResponse], error) {

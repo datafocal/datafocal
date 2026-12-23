@@ -116,7 +116,6 @@ function Toolbar({ query, mode, result, fields, sections }: ToolbarProps): React
     "div",
     { className: "logs-q" },
     createElement(QueryBar, {
-      key: query,
       query,
       fields: fields instanceof Error ? [] : (fields?.map((f) => f.name) ?? []),
       call: found?.call,

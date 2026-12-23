@@ -12,7 +12,7 @@ import { button, download, ImportForm, Show, useAnswer } from "@datafocal/ui";
 import { createElement, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { Builder } from "./builder";
 import { Expanded } from "./expanded";
-import { table, ViewPanel } from "./panel";
+import { ViewPanel } from "./panel";
 import "./views.css";
 
 type View = GetViewResponse["view"];
@@ -25,8 +25,108 @@ const exportViews = (client: DataFocalClient, names: readonly string[]) =>
     .call("export_definitions", { names: names.map((n) => `View/${n}`) })
     .then((e) => download(`${names.length === 1 ? names[0] : "views"}.yaml`, e.data.content));
 
-// List is the saved views matching the search, to open or export; given a query, opening one
-// adds it as a panel in the builder, as New view does.
+type Summary = ListViewsResponse["views"][number];
+type Box = Summary["layout"][number];
+
+// place puts a thumbnail's box on its grid, as inline styles are not allowed.
+const place = (b: Box) => (el: HTMLElement | null) =>
+  el?.style.setProperty("grid-area", `${b.y + 1} / ${b.x + 1} / span ${b.h} / span ${b.w}`);
+// rows gives a thumbnail as many rows as its view's grid is tall.
+const rows = (layout: readonly Box[]) => (el: HTMLElement | null) =>
+  el?.style.setProperty(
+    "grid-template-rows",
+    `repeat(${Math.max(1, ...layout.map((b) => b.y + b.h))}, 1fr)`,
+  );
+
+const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+// Card is a saved view: a thumbnail of its grid, coloured by panel kind, with a box to pick it
+// for export, over its title, name and what it holds; clicking it opens it.
+function Card(p: {
+  v: Summary;
+  picked: boolean;
+  toggle: () => void;
+  open: () => void;
+  edit: () => void;
+  exported: () => void;
+}): ReactElement {
+  const { v } = p;
+  const kinds = [...new Set(v.layout.map((b) => b.kind))];
+  const thumb = createElement(
+    "div",
+    { className: "vw-thumb", ref: rows(v.layout), "aria-hidden": true },
+    v.layout.map((b, i) =>
+      createElement("b", { key: i, className: `vw-k-${b.kind}`, ref: place(b) }),
+    ),
+  );
+  const holds = [counted(v.panels, "panel"), v.variables > 0 && counted(v.variables, "variable")];
+  return createElement(
+    "article",
+    { className: p.picked ? "vw-card picked" : "vw-card", "aria-label": v.title || v.name },
+    createElement("button", { type: "button", className: "vw-open-card", onClick: p.open }, thumb),
+    createElement("input", {
+      type: "checkbox",
+      className: "vw-pick",
+      "aria-label": `Select ${v.name}`,
+      checked: p.picked,
+      onChange: p.toggle,
+    }),
+    createElement(
+      "div",
+      { className: "vw-card-body" },
+      createElement(
+        "button",
+        { type: "button", className: "vw-card-title", onClick: p.open },
+        v.title || v.name,
+      ),
+      createElement("code", null, v.name),
+      createElement(
+        "p",
+        null,
+        kinds.map((k) => createElement("i", { key: k, className: `vw-k-${k}`, title: k })),
+        holds.filter(Boolean).join(" · "),
+      ),
+      createElement(
+        "div",
+        { className: "vw-card-acts" },
+        button("Edit", p.edit),
+        button("Export", p.exported),
+      ),
+    ),
+  );
+}
+
+// Empty is the list with no views yet: what a view is, and the two ways to make one.
+const Empty = ({ create }: { create: () => void }) =>
+  createElement(
+    "div",
+    { className: "vw-empty" },
+    createElement("h3", null, "No views yet"),
+    createElement(
+      "p",
+      null,
+      "A view is a page of panels over your logs: charts, counts, tables and SLOs, with variables to filter them.",
+    ),
+    createElement(
+      "div",
+      null,
+      button("New view", create, true),
+      button("Import YAML", () => navigate({ view: "views", mode: "import" })),
+    ),
+  );
+
+// Bulk exports or clears the picked views.
+const Bulk = (p: { client: DataFocalClient; picked: string[]; clear: () => void }) =>
+  createElement(
+    "div",
+    { className: "vw-bulk", role: "group", "aria-label": "Selected views" },
+    createElement("b", null, `${p.picked.length} selected`),
+    button("Export YAML", () => exportViews(p.client, p.picked)),
+    button("Clear", p.clear),
+  );
+
+// List is the saved views matching the search as cards, to open, edit or export; given a
+// query, opening one adds it as a panel in the builder, as New view does.
 function List({ client }: ViewProps): ReactElement {
   const { query } = useParams();
   const [search, setSearch] = useState("");
@@ -35,17 +135,28 @@ function List({ client }: ViewProps): ReactElement {
   const list = useAnswer(search, async () => (await client.call("list_views", req)).data);
   const open = (name: string) =>
     navigate({ view: "views", name, ...(query && { mode: "edit" as const, query }) });
-  const pick = (name: string) =>
-    createElement("input", {
-      type: "checkbox",
-      "aria-label": `Select ${name}`,
-      checked: picked.includes(name),
-      onChange: () =>
-        setPicked(picked.includes(name) ? picked.filter((n) => n !== name) : [...picked, name]),
-    });
-  const rows = (l: ListViewsResponse) =>
-    l.views.map((v) => [pick(v.name), button(v.name, () => open(v.name)), v.title, v.panels]);
+  const toggle = (name: string) =>
+    setPicked(picked.includes(name) ? picked.filter((n) => n !== name) : [...picked, name]);
   const create = () => navigate({ view: "views", mode: "new", ...(query && { query }) });
+  const card = (v: Summary) =>
+    createElement(Card, {
+      key: v.name,
+      v,
+      picked: picked.includes(v.name),
+      toggle: () => toggle(v.name),
+      open: () => open(v.name),
+      edit: () => navigate({ view: "views", name: v.name, mode: "edit" }),
+      exported: () => exportViews(client, [v.name]),
+    });
+  const cards = (l: ListViewsResponse) =>
+    l.views.length > 0
+      ? createElement("div", { className: "vw-cards" }, l.views.map(card))
+      : search
+        ? createElement("p", { className: "vw-hint", role: "status" }, "No views match.")
+        : createElement(Empty, { create });
+  const bulk =
+    picked.length > 0 && createElement(Bulk, { client, picked, clear: () => setPicked([]) });
+  const total = list instanceof Error || list === undefined ? undefined : list.views.length;
   return createElement(
     "div",
     { className: "views" },
@@ -53,25 +164,23 @@ function List({ client }: ViewProps): ReactElement {
       "header",
       null,
       createElement("h2", null, query ? `Add ${query} to a view` : "Views"),
+      total !== undefined && !search && createElement("span", { className: "vw-count" }, total),
       createElement("input", {
         type: "search",
         "aria-label": "Search views",
-        placeholder: "Search by name or title",
+        placeholder: "Search views",
         value: search,
         onChange: (e: Change) => setSearch(e.target.value),
       }),
       createElement(
         "div",
         null,
-        picked.length > 0 && button(`Export ${picked.length}`, () => exportViews(client, picked)),
         button("Import", () => navigate({ view: "views", mode: "import" })),
         button("New view", create, true),
       ),
     ),
-    createElement(Show<ListViewsResponse>, {
-      answer: list,
-      render: (l) => table("Views", rows(l), ["", "Name", "Title", "Panels"]),
-    }),
+    bulk,
+    createElement(Show<ListViewsResponse>, { answer: list, render: cards }),
   );
 }
 

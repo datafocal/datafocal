@@ -4,7 +4,24 @@
       {
         "name": "gateway",
         "title": "Gateway",
-        "panels": 2
+        "panels": 2,
+        "variables": 1,
+        "layout": [
+          {
+            "kind": "timeseries",
+            "x": 0,
+            "y": 0,
+            "w": 8,
+            "h": 4
+          },
+          {
+            "kind": "slo",
+            "x": 8,
+            "y": 0,
+            "w": 4,
+            "h": 4
+          }
+        ]
       }
     ],
     "writable": true
@@ -17,7 +34,7 @@
       "gets": 0,
       "bytes_read": 0
     },
-    "token_estimate": 19,
+    "token_estimate": 47,
     "definitions": "3cd86f40ca2803cd"
   }
 }

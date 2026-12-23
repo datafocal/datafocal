@@ -4,7 +4,7 @@ import {
   fixtureClient,
   type Requests,
 } from "@datafocal/api";
-import { Shell } from "@datafocal/shell";
+import { type DocToolProps, type Extras, Shell } from "@datafocal/shell";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, expect, test, vi } from "vitest";
@@ -41,6 +41,7 @@ function render(
   path: string,
   answer?: (tool: keyof Requests, req: Requests[keyof Requests]) => unknown,
   delays: FixtureOptions["delays"] = {},
+  extras: Extras = {},
 ) {
   history.replaceState(null, "", `/ui/slos/${time}${path}`);
   const client = fixtureClient(engine, {
@@ -56,7 +57,7 @@ function render(
     { path: "/ui/logs", view: () => null },
   ];
   root = createRoot(document.body.appendChild(document.createElement("div")));
-  root.render(createElement(Shell, { routes, client }));
+  root.render(createElement(Shell, { routes, client, extras }));
 }
 
 const cards = () =>
@@ -204,4 +205,40 @@ test("over more than a day, what reads lines reads the range's last day, and say
   await expect.element(page.getByRole("note")).toHaveTextContent(/the range's last day/);
   await expect.poll(() => spans.length).toBeGreaterThan(0);
   expect(Math.max(...spans)).toBeLessThanOrEqual(24 * 3_600_000);
+});
+
+// Tighten is an extension's tool that replaces the SLO with one at a 95% target.
+function Tighten({ doc, replace }: DocToolProps) {
+  const set = () => {
+    const tightened: unknown = JSON.parse(
+      JSON.stringify(doc).replace(/"target":[\d.]+/, '"target":0.95'),
+    );
+    replace(tightened, "Set the target to 95%.");
+  };
+  return createElement("button", { type: "button", onClick: set }, "Tighten");
+}
+
+test("an extension's tool replaces the SLO, with a note on the change, until Undo", async () => {
+  const extras: Extras = {
+    tools: [
+      { kind: "SLO", tool: Tighten },
+      { kind: "View", tool: () => "View tool" },
+    ],
+  };
+  // The replaced SLO is checked, as any edit is.
+  const answer = (_: keyof Requests, req: Requests[keyof Requests]) =>
+    "dry_run" in req && req.content.includes('"target":0.95')
+      ? { documents: [], content: "", saved: false }
+      : undefined;
+  render("/slo=gateway/mode=edit", answer, {}, extras);
+  const target = page.getByLabelText("Target");
+  await expect.element(target).toHaveValue(0.99);
+  expect(page.getByText("View tool").query()).toBeNull();
+  await click("Tighten");
+  const note = page.getByRole("status").filter({ hasText: "Set the target to 95%." });
+  await expect.element(note).toHaveTextContent("Set the target to 95%. Undo");
+  await expect.element(target).toHaveValue(0.95);
+  await click("Undo");
+  await expect.element(target).toHaveValue(0.99);
+  await expect.element(note).not.toBeInTheDocument();
 });
