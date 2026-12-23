@@ -33,11 +33,7 @@ const perSecond = (n: number | null): string =>
 
 // Stat is a series of a use the charts draw.
 export type Stat =
-  | "cpu_cores"
-  | "memory_bytes"
-  | "rx_bytes_per_sec"
-  | "tx_bytes_per_sec"
-  | "disk_bytes";
+  "cpu_cores" | "memory_bytes" | "rx_bytes_per_sec" | "tx_bytes_per_sec" | "disk_bytes";
 
 // stats are how each stat reads, and the summary value the charts rank rows by.
 export const stats: Readonly<
