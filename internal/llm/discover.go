@@ -50,6 +50,21 @@ func classify(name string) usageField {
 	return f
 }
 
+// effortSuffixes are thinking-effort suffixes agents append to a priced model id.
+var effortSuffixes = []string{"-none", "-low", "-medium", "-high", "-xhigh", "-max"}
+
+func canonicalModel(model string, prices map[string]string) string {
+	if prices[model] != "" {
+		return model
+	}
+	for _, suffix := range effortSuffixes {
+		if base, ok := strings.CutSuffix(model, suffix); ok && prices[base] != "" {
+			return base
+		}
+	}
+	return model
+}
+
 // Normalize adds canonical counts, with cache excluded from input, and a shared model.
 func Normalize(r segment.Record) segment.Record {
 	model, fallback := "", ""
@@ -71,7 +86,7 @@ func Normalize(r segment.Record) segment.Record {
 		model = fallback
 	}
 	if model != "" {
-		r = Set(r, segment.Column{Name: "model", Type: value.TypeString, Value: value.Value{String: model}})
+		r = Set(r, segment.Column{Name: "model", Type: value.TypeString, Value: value.Value{String: canonicalModel(model, prices)}})
 	}
 	return quotaColumns(usageColumns(r))
 }
