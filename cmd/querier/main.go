@@ -58,27 +58,10 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	ctx, cancel := context.WithCancel(ctx) // so a failed start stops the refreshes it waits for
 	defer cancel()
 
-	if limit := cfg.runtimeMemoryLimit(); limit > 0 {
-		debug.SetMemoryLimit(limit)
-	}
-	budget, from := cfg.memBudget()
-	slog.Default().Info("request memory budget", "bytes", budget, "from", from, "memory_limit", cfg.MemoryLimit, "max_in_flight", cfg.MaxInFlight)
-	summaryCfg := cfg.Summary.Config()
-	store, err := cfg.Open()
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	derived, err := plan.NewDerived(cfg.Derived, cfg.Tables)
+	app, err := open(cfg)
 	if err != nil {
 		return err
 	}
-	cat := catalog.NewWithConfig(store, cfg.Tenant, catalog.Config{Retention: time.Duration(cfg.Retention), Grace: time.Duration(cfg.CatalogGrace),
-		MaxAge: time.Duration(cfg.CatalogRefresh)})
-	app := querier.Open(querier.Options{
-		Catalog: cat, Store: store, Summary: &summaryCfg, Derived: derived, FooterReads: cfg.FooterReads,
-		MaxInFlight: cfg.MaxInFlight, RequestMemBudget: budget, MCPResultTokens: cfg.MCPResultTokens,
-		Definitions: cfg.Definitions.Dir, SLO: cfg.SLO.Config(cfg.Retention),
-	})
 	publishAnswerCache(app)
 
 	// In the background because the first build is thousands of serial footer reads
@@ -103,6 +86,10 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	}
 
 	httpServer := newServer(cfg, app.Handler())
+	// Around the debug endpoints too, so an enterprise build's sign-in admits every request.
+	if httpServer.Handler, err = cfg.enterpriseSignIn(httpServer.Handler); err != nil {
+		return err
+	}
 
 	// Bound before logging, so "listening" is never followed by a failed bind.
 	ln, err := net.Listen("tcp", cmp.Or(cfg.Addr, ":http"))
@@ -127,6 +114,34 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	case err := <-errChan:
 		return err
 	}
+}
+
+// open opens the querier cfg describes, with what the build's Enterprise adds, under the
+// memory limit and request budget cfg derives.
+func open(cfg QuerierConfig) (querier.App, error) {
+	if limit := cfg.runtimeMemoryLimit(); limit > 0 {
+		debug.SetMemoryLimit(limit)
+	}
+	budget, from := cfg.memBudget()
+	slog.Default().Info("request memory budget", "bytes", budget, "from", from, "memory_limit", cfg.MemoryLimit, "max_in_flight", cfg.MaxInFlight)
+	summaryCfg := cfg.Summary.Config()
+	store, err := cfg.Open()
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	derived, err := plan.NewDerived(cfg.Derived, cfg.Tables)
+	if err != nil {
+		return nil, err
+	}
+	cat := catalog.NewWithConfig(store, cfg.Tenant, catalog.Config{Retention: time.Duration(cfg.Retention), Grace: time.Duration(cfg.CatalogGrace),
+		MaxAge: time.Duration(cfg.CatalogRefresh)})
+	opts := querier.Options{
+		Catalog: cat, Store: store, Summary: &summaryCfg, Derived: derived, FooterReads: cfg.FooterReads,
+		MaxInFlight: cfg.MaxInFlight, RequestMemBudget: budget, MCPResultTokens: cfg.MCPResultTokens,
+		Definitions: cfg.Definitions.Dir, SLO: cfg.SLO.Config(cfg.Retention),
+	}
+	cfg.enterpriseOptions(&opts)
+	return querier.Open(opts), nil
 }
 
 // newServer sets no BaseContext, since one rooted in the shutdown signal would cancel the

@@ -29,6 +29,7 @@ const (
 type QuerierConfig struct {
 	Tenant string `json:"tenant" envconfig:"TENANT"`
 	config.Store
+	Enterprise
 	Addr     string `json:"addr" envconfig:"ADDR"`
 	MCPStdio bool   `json:"mcp_stdio" envconfig:"MCP_STDIO"`
 	// Profile serves /debug/pprof/profile and /debug/pprof/goroutine, for what a slow or

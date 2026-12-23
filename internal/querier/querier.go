@@ -63,8 +63,9 @@ type Options struct {
 	// Extensions add tools beside the built-in ones, each given the built-in tools to
 	// answer from.
 	Extensions []func(tools.Tools) []api.ToolDef
-	// Mounts are handlers served beside the API, each at its pattern.
-	Mounts []Mount
+	// Mounts add handlers beside the API, each at its pattern, each given the built-in tools
+	// to answer from.
+	Mounts []func(tools.Tools) []Mount
 }
 
 // Mount is a handler at a ServeMux pattern, such as "GET /v1/files/".
@@ -122,8 +123,10 @@ func Open(opts Options) App {
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
 	mux.Handle("/ui/", http.StripPrefix("/ui", web.Handler()))
-	for _, m := range opts.Mounts {
-		mux.Handle(m.Pattern, m.Handler)
+	for _, mount := range opts.Mounts {
+		for _, m := range mount(a.tools) {
+			mux.Handle(m.Pattern, m.Handler)
+		}
 	}
 	mux.Handle("/", srv.Handler())
 	a.handler = mux

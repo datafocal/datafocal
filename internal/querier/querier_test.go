@@ -48,13 +48,13 @@ func TestQueryPastRetentionReadsNoSegment(t *testing.T) {
 	assert.Zero(t, gets, "GETs of segments past retention")
 }
 
-// An extension's tool is served at its route beside the built-in ones, answering from the
-// built-in tools it was given, and a mount at its pattern; the rest of the API is unchanged.
+// An extension's tool is served at its route beside the built-in ones and a mount's handler at
+// its pattern, each answering from the built-in tools it was given; the rest of the API is unchanged.
 func TestOpenServesExtensionsAndMounts(t *testing.T) {
 	type echoReq struct {
 		Say string `json:"say"`
 	}
-	var given tools.Tools
+	var given, mounted tools.Tools
 	extend := func(t tools.Tools) []api.ToolDef {
 		given = t
 		return []api.ToolDef{api.Tool("echo", "Echo what it is told.",
@@ -62,16 +62,21 @@ func TestOpenServesExtensionsAndMounts(t *testing.T) {
 				return query.Envelope[echoReq]{Data: r}, nil
 			})}
 	}
-	files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "file "+r.URL.Path) })
+	mount := func(t tools.Tools) []Mount {
+		mounted = t
+		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "file "+r.URL.Path) })
+		return []Mount{{Pattern: "GET /v1/files/", Handler: files}}
+	}
 	app := Open(Options{
 		Catalog:    catalog.NewWithRetention(storage.NewFS(t.TempDir()), "acme", time.Hour),
 		Store:      storage.NewFS(t.TempDir()),
 		Extensions: []func(tools.Tools) []api.ToolDef{extend},
-		Mounts:     []Mount{{Pattern: "GET /v1/files/", Handler: files}},
+		Mounts:     []func(tools.Tools) []Mount{mount},
 	})
 	srv := httptest.NewServer(app.Handler())
 	defer srv.Close()
 	assert.Equal(t, app.Tools(), given)
+	assert.Equal(t, app.Tools(), mounted)
 
 	for _, tc := range []struct {
 		method, path, body string
