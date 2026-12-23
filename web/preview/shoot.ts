@@ -56,7 +56,7 @@ const scenarios: Record<string, Scenario> = {
   },
   "/ui/views": {
     path: `/ui/views/${factory}`,
-    ready: 'table[aria-label="Views"] tbody tr, .vw-cell, .vw-builder form',
+    ready: ".vw-card-title, .vw-cell, .vw-add",
   },
   "/ui/trace": {
     path: `/ui/trace/${factory}/field=sessionId/traceId=842e33af-9917-f20e-e46e-5bec950ddc23/where=${encodeURIComponent('service="workspace"')}`,
