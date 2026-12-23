@@ -205,7 +205,8 @@ func assertExportDefinitions(t *testing.T, h *toolHarness) any {
 func assertListViews(t *testing.T, h *toolHarness) any {
 	var resp tools.ListViewsResponse
 	require.NoError(t, json.Unmarshal(sloHarness(t, h, "list_views", tools.ListViewsRequest{Query: "GATE"}), &resp))
-	assert.Equal(t, []tools.ViewSummary{{Name: "gateway", Title: "Gateway", Panels: 2}}, resp.Views)
+	layout := []tools.ViewBox{{Kind: "timeseries", X: 0, Y: 0, W: 8, H: 4}, {Kind: "slo", X: 8, Y: 0, W: 4, H: 4}}
+	assert.Equal(t, []tools.ViewSummary{{Name: "gateway", Title: "Gateway", Panels: 2, Variables: 1, Layout: layout}}, resp.Views)
 	return resp
 }
 

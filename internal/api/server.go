@@ -332,7 +332,7 @@ const exportDefinitionsDoc = "Export the definitions named as kind/name, such as
 
 var exportDefinitionsSchema = inferSchema[tools.ExportDefinitionsRequest]()
 
-const listViewsDoc = "List the saved views in the definitions directory by name, each with its title and panel count, and writable, whether import_definitions can save into the directory. query keeps the views whose name or title contains it."
+const listViewsDoc = "List the saved views in the definitions directory by name, each with its title, panel and variable counts, and layout, each panel's kind and grid cell in panel order; and writable, whether import_definitions can save into the directory. query keeps the views whose name or title contains it."
 
 var listViewsSchema = inferSchema[tools.ListViewsRequest]()
 

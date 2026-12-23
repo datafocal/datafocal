@@ -552,6 +552,15 @@ export interface ViewSummary {
   name: string;
   title: string;
   panels: number /* int */;
+  variables: number /* int */;
+  layout: ViewBox[];
+}
+export interface ViewBox {
+  kind: string;
+  x: number /* int */;
+  y: number /* int */;
+  w: number /* int */;
+  h: number /* int */;
 }
 export interface GetViewRequest {
   name: string;
