@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,21 +18,23 @@ import (
 )
 
 const (
-	roleTool      = "tool"
-	fieldType     = "type"
-	fieldID       = "id"
-	fieldModel    = "model"
-	fieldName     = "name"
-	fieldToolName = "tool_name"
-	fieldSkill    = "skill"
-	fieldMemoryOp = "memory_op"
-	fieldPath     = "path"
-	dirMemories   = "memories"
+	roleTool        = "tool"
+	fieldType       = "type"
+	fieldID         = "id"
+	fieldModel      = "model"
+	fieldName       = "name"
+	fieldToolName   = "tool_name"
+	fieldToolCallID = "tool_call_id"
+	fieldSkill      = "skill"
+	fieldMemoryOp   = "memory_op"
+	fieldPath       = "path"
+	dirMemories     = "memories"
 )
 
 var agentName = strings.NewReplacer("_", "", ".", "", "-", "")
 var skillTag = regexp.MustCompile(`^\s*<skill\s+[^>]*name=["']([^"']+)["']`)
 var runName = regexp.MustCompile(`(session|conversation|run|trace)id$`)
+var uuidSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var toolDefinitions = regexp.MustCompile(`(^|\.)tools(\.|$)|tool_definitions`)
 var toolName = regexp.MustCompile(`(tool|function)(calls?|requests?)?name$|^(tool|function)$`)
 
@@ -73,7 +76,7 @@ func classifyAgent(name string) agentField {
 	f := agentField{kind: contentKind(name), definitions: toolDefinitions.MatchString(name)}
 	switch {
 	case strings.HasSuffix(key, "callid"), strings.HasSuffix(key, "tooluseid"):
-		f.alias = "tool_call_id"
+		f.alias = fieldToolCallID
 	case runName.MatchString(key):
 		f.alias = "run_id"
 	case strings.HasSuffix(key, "role"):
@@ -95,7 +98,7 @@ func classifyAgent(name string) agentField {
 	return f
 }
 
-func (c *carrier) agentFields(r segment.Record, state *memory) segment.Record {
+func (c *carrier) agentFields(path string, r segment.Record, state *memory) segment.Record {
 	var role string
 	tools := sha256.New()
 	definitions, messages, calls := false, false, false
@@ -106,7 +109,7 @@ func (c *carrier) agentFields(r segment.Record, state *memory) segment.Record {
 		f := c.field(col.Name)
 		messages = messages || f.kind != ""
 		calls = calls || f.call
-		evidence = evidence || f.context || f.alias == "tool_call_id" || f.alias == fieldToolName
+		evidence = evidence || f.context || f.alias == fieldToolCallID || f.alias == fieldToolName
 		if f.alias == "run_id" {
 			runs = append(runs, col)
 			continue
@@ -132,7 +135,14 @@ func (c *carrier) agentFields(r segment.Record, state *memory) segment.Record {
 	for _, col := range runs {
 		r = alias(r, "run_id", col)
 	}
-	return c.runFields(c.agentContent(r, role, messages, calls), state)
+	return c.runFields(path, c.agentContent(r, cmp.Or(role, toolResultRole(r)), messages, calls), state)
+}
+
+func toolResultRole(r segment.Record) string {
+	if typ, ok := column(r, fieldType); ok && typ.Value.String == "GENERIC" {
+		return roleTool
+	}
+	return ""
 }
 
 func (c *carrier) agentContent(r segment.Record, role string, messages, calls bool) segment.Record {
@@ -166,7 +176,9 @@ func eventRole(typ string) string {
 	switch role {
 	case "user", llm.RoleAssistant, roleTool, "system":
 		return role
-	case fieldModel:
+	case "USER_INPUT":
+		return "user"
+	case fieldModel, "PLANNER_RESPONSE":
 		return llm.RoleAssistant
 	case "toolResult":
 		return roleTool
@@ -239,9 +251,9 @@ func contentColumns(r segment.Record, role string, lengths map[string]int) segme
 
 func contentKind(name string) string {
 	switch {
-	case strings.HasSuffix(name, ".thinking"), strings.HasSuffix(name, ".thoughts.description"):
+	case name == "thinking", strings.HasSuffix(name, ".thinking"), strings.HasSuffix(name, ".thoughts.description"):
 		return "thinking"
-	case strings.HasSuffix(name, ".text"), strings.HasSuffix(name, ".content") && !strings.HasSuffix(name, ".content.content"), name == "response":
+	case name == "content", strings.HasSuffix(name, ".text"), strings.HasSuffix(name, ".content") && !strings.HasSuffix(name, ".content.content"), name == "response":
 		return "text"
 	case strings.HasSuffix(name, ".content.content"), strings.Contains(name, ".input."), strings.Contains(name, ".arguments."), strings.Contains(name, ".args."):
 		return roleTool
@@ -333,7 +345,7 @@ func callSkill(r segment.Record, prefix, name string, i int) string {
 		return ""
 	}
 	for _, col := range callArguments(r, prefix, i) {
-		text := col.Value.String
+		text := strings.Trim(col.Value.String, `"`)
 		if read && filepath.Base(text) == "SKILL.md" {
 			return filepath.Base(filepath.Dir(text))
 		}
@@ -391,11 +403,11 @@ func callMemory(r segment.Record, prefix, name string, i int) (op, memory string
 	tool := strings.ToLower(name)
 	args := callArguments(r, prefix, i)
 	arg := func(key string) string {
-		at := slices.IndexFunc(args, func(c segment.Column) bool { return strings.HasSuffix(c.Name, "."+key) })
+		at := slices.IndexFunc(args, func(c segment.Column) bool { return strings.HasSuffix(strings.ToLower(c.Name), "."+key) })
 		if at < 0 {
 			return ""
 		}
-		return args[at].Value.String
+		return strings.Trim(args[at].Value.String, `"`)
 	}
 	op, tooled := memoryTools[tool]
 	if ns, held := column(r, prefix+"namespace"); held && ns.Value.String == dirMemories {
@@ -495,20 +507,37 @@ func modelFields(r segment.Record, state *memory) segment.Record {
 	return r
 }
 
-func (c *carrier) runFields(r segment.Record, state *memory) segment.Record {
+func pathRunID(path string) string {
+	for dir := path; dir != "" && dir != "." && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		base := strings.TrimSuffix(filepath.Base(dir), filepath.Ext(dir))
+		if uuidSegment.MatchString(base) {
+			return base
+		}
+	}
+	return ""
+}
+
+func (c *carrier) runFields(path string, r segment.Record, state *memory) segment.Record {
 	r = modelFields(r, state)
 	run, ok := column(r, "run_id")
 	if !ok {
 		if prev := state.columns["run"]; len(prev) > 0 {
 			r = alias(r, "run_id", prev[0])
 			run, ok = column(r, "run_id")
+		} else if id := pathRunID(path); id != "" {
+			r = textField(r, "run_id", id)
+			run, ok = column(r, "run_id")
 		}
 	}
+	id := ""
+	if ok {
+		state.remember("run", []segment.Column{run})
+		id = value.Format(run.Type, run.Value)
+	}
+	r = c.syntheticCallID(r, id)
 	if !ok {
 		return r
 	}
-	state.remember("run", []segment.Column{run})
-	id := value.Format(run.Type, run.Value)
 	if marked, before, after := c.compactionMarker(r); marked {
 		return markCompaction(r, state, id, before, after)
 	}
@@ -625,4 +654,38 @@ var afterCompactionColumn = segment.Column{Name: "after_compaction", Type: value
 
 func compactionTokens(r segment.Record, n float64) segment.Record {
 	return llm.Set(r, segment.Column{Name: "compaction_tokens", Type: value.TypeFloat, Value: value.Value{Float: n}})
+}
+
+// syntheticCallID gives a tool call with no call id of its own a deterministic tool_call_id,
+// so mixed-source tool queries that filter on tool_call_id count it.
+func (c *carrier) syntheticCallID(r segment.Record, runID string) segment.Record {
+	if _, held := column(r, fieldToolCallID); held {
+		return r
+	}
+	for _, col := range r.Columns {
+		if col.Name == fieldToolName || c.field(col.Name).alias != fieldToolName {
+			continue
+		}
+		prefix := ""
+		if at := strings.LastIndex(col.Name, "."); at >= 0 {
+			prefix = col.Name[:at+1]
+		}
+		if _, held := column(r, prefix+fieldID); held {
+			return r
+		}
+		step := ""
+		if s, ok := column(r, "step_index"); ok {
+			step = value.Format(s.Type, s.Value)
+		}
+		els := elements(col)
+		ids := make([]value.Value, len(els))
+		for i := range els {
+			ids[i] = value.Value{String: runID + ":" + step + ":" + strconv.Itoa(i)}
+		}
+		if col.Type.Repeated() {
+			return llm.Set(r, segment.Column{Name: fieldToolCallID, Type: value.TypeString | value.TypeRepeated, Value: value.Value{List: ids}})
+		}
+		return textField(r, fieldToolCallID, ids[0].String)
+	}
+	return r
 }

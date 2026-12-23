@@ -65,7 +65,7 @@ func (c *carrier) Carry(path string, r segment.Record) segment.Record {
 		c.files[path] = mem
 	}
 	if c.rules == nil {
-		return c.discover(&mem[0], &mem[1], r)
+		return c.discover(path, &mem[0], &mem[1], r)
 	}
 	for n, rule := range c.rules {
 		col, ok := column(r, rule.Column)
@@ -116,7 +116,7 @@ func clone(col segment.Column) segment.Column {
 	return col
 }
 
-func (c *carrier) discover(m, state *memory, r segment.Record) segment.Record {
+func (c *carrier) discover(path string, m, state *memory, r segment.Record) segment.Record {
 	if len(m.columns) == 0 && len(state.columns) == 0 && !slices.ContainsFunc(r.Columns, func(col segment.Column) bool { return c.field(col.Name).interesting || sessionStart(col) }) {
 		return r
 	}
@@ -131,7 +131,7 @@ func (c *carrier) discover(m, state *memory, r segment.Record) segment.Record {
 			}
 		}
 	}
-	r = c.agentFields(r, state)
+	r = c.agentFields(path, r, state)
 	c.rememberContext(m, r, original)
 	return r
 }

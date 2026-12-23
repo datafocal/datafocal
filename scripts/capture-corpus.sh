@@ -2,8 +2,8 @@
 # capture-corpus.sh captures a corpus the benchmarks replay (make bench-e2e CORPUS=<dir>): its
 # files as the system wrote them and a manifest.json naming how a collector reads them.
 #
-#   ai [hours]          this machine's agent transcripts (~/.claude, ~/.codex) and its journal's
-#                       last hours (default 48), as a host collector reads them, into
+#   ai [hours]          this machine's agent transcripts (~/.claude, ~/.codex, ~/.gemini/antigravity*)
+#                       and its journal's last hours (default 48), as a host collector reads them, into
 #                       .localdata/corpus/ai-host-<date>
 #   pods <node> <out>   a kind node's container logs, each container's rotated files before its
 #                       current one and named as /var/log/containers names it, into <out>
@@ -20,12 +20,16 @@ ai() {
   rm -rf "$out" && mkdir -p "$out"
   (cd "$HOME/.claude/projects" 2>/dev/null && find . -path '*.jsonl' -type f | cpio -pdm --quiet "$out/claude") || true
   (cd "$HOME/.codex/sessions" 2>/dev/null && find . -name '*.jsonl' -type f | cpio -pdm --quiet "$out/codex") || true
+  (cd "$HOME/.gemini/antigravity/brain" 2>/dev/null && find . -path '*/.system_generated/logs/transcript.jsonl' -type f | cpio -pdm --quiet "$out/antigravity") || true
+  (cd "$HOME/.gemini/antigravity-cli/brain" 2>/dev/null && find . -path '*/.system_generated/logs/transcript.jsonl' -type f | cpio -pdm --quiet "$out/antigravity-cli") || true
   journalctl --output=json --all --since "-${hours}h" --until now >"$out/journal.jsonl"
   cat >"$out/manifest.json" <<'EOF'
 {"name": "ai-host", "kind": "ai", "copies": 1, "sources": [
   {"path": "claude/*/*.jsonl", "parse": {"format": "json"}},
   {"path": "claude/*/*/subagents/*.jsonl", "parse": {"format": "json"}},
   {"path": "codex/*/*/*/*.jsonl", "parse": {"format": "json"}},
+  {"path": "antigravity/*/.system_generated/logs/transcript.jsonl", "parse": {"format": "json"}},
+  {"path": "antigravity-cli/*/.system_generated/logs/transcript.jsonl", "parse": {"format": "json"}},
   {"path": "journal.jsonl", "parse": {"format": "journal"}}]}
 EOF
   du -sh "$out"

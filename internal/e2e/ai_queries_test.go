@@ -33,13 +33,14 @@ func TestAIViewQueries(t *testing.T) {
 		name                                                                       string
 		input, output, reasoning, cache, write, spend, tools, runs, skills, memory float64
 	}{
-		{"claude-code", 9, 27, 0, 34650, 5161, 0.175713, 2, 3, 0, 0}, {"codex", 3, 149, 0, 0, 14438, 0.037591, 0, 4, 0, 0}, {"pi", 2775, 141, 0, 0, 0, 0.0174, 1, 3, 0, 0},
+		{"claude-code", 9, 27, 0, 34650, 5161, 0.107397, 2, 3, 0, 0}, {"codex", 3, 149, 0, 0, 14438, 0.037591, 0, 4, 0, 0}, {"pi", 2775, 141, 0, 0, 0, 0.0174, 1, 3, 0, 0},
 		{"gemini-cli", 23407, 386, 269, 16286, 0, 0.0136758, 5, 3, 0, 0}, {"gateway", 10, 20, 0, 0, 0, 0.000225, 0, 1, 0, 0}, {"otel", 0, 0, 0, 0, 0, 0, 0, 8, 0, 0}, {"copilot-cli", 8363, 1221, 1088, 20608, 0, 0.00504795, 3, 9, 1, 0},
 		{"otel-api", 18, 169, 0, 10974, 11160, 0.0242804, 0, 2, 0, 0},
 		{"otel-spans", 6, 206, 0, 0, 0, 0.004144, 0, 2, 0, 0},
 		{"claude-code-memory", 4, 100, 0, 4100, 150, 0.003586, 2, 3, 0, 3},
 		{"claude-code-compaction", 6, 1721, 0, 430958, 34353, 0.2924006, 0, 5, 0, 0},
-		{"otel-strands", 109, 158, 0, 0, 0, 0.00011687, 0, 1, 0, 0},
+		{"otel-strands", 109, 158, 0, 0, 0, 0.0000899, 0, 1, 0, 0},
+		{"antigravity", 1500, 150, 0, 5000, 0, 0.0075, 2, 4, 0, 0},
 	} {
 		t.Run(source.name, func(t *testing.T) {
 			dir := ingestAIFixture(t, source.name)
@@ -130,6 +131,7 @@ func TestDiscoveredLLMColumns(t *testing.T) {
 		{"exclusive cache", "0.000224", map[string]string{"deployment": "gpt-5.1-codex", "input_tokens": "100", "cache_read_input_tokens": "20", "output_tokens": "5"}},
 		{"cache only", "0.000004", map[string]string{"deployment": "gpt-5.1-codex", "cached_input_tokens": "20"}},
 		{"reasoning only output", "0.00022", map[string]string{"deployment": "gpt-5.1-codex", "input_tokens": "100", "reasoning_tokens": "5"}},
+		{"effort suffix stripped to priced base", "0.0002", map[string]string{"model": "gpt-5.1-codex-medium", "input_tokens": "100"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defs, _ := querier.DefaultDerived()
@@ -189,6 +191,10 @@ func ingestAIFixture(t *testing.T, name string) string {
 	data, err := os.ReadFile(filepath.Join("testdata", "ai", name+".jsonl"))
 	require.NoError(t, err)
 	logs := filepath.Join(dir, "source.jsonl")
+	if name == "antigravity" {
+		logs = filepath.Join(dir, "brain", "00000000-0000-4000-8000-0000000000d1", ".system_generated", "logs", "transcript.jsonl")
+		require.NoError(t, os.MkdirAll(filepath.Dir(logs), 0o755))
+	}
 	require.NoError(t, os.WriteFile(logs, data, 0o644))
 	store := storage.NewFS(dir)
 	cfg := collector.DefaultConfig()

@@ -88,7 +88,7 @@ const (
 
 // defaultFields are json's and logfmt's canonical columns.
 var defaultFields = map[string][]string{
-	fieldTime:          {segment.ColTimestamp, fieldTime, "timestamp", "@timestamp", "timeUnixNano", "observedTimeUnixNano", "startTimeUnixNano"},
+	fieldTime:          {segment.ColTimestamp, fieldTime, "timestamp", "@timestamp", "timeUnixNano", "observedTimeUnixNano", "startTimeUnixNano", "created_at"},
 	segment.ColMessage: {"msg", segment.ColMessage},
 	segment.ColLevel:   {segment.ColLevel, "lvl", "severity", "log.level"},
 }

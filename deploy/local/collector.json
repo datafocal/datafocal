@@ -12,7 +12,9 @@
       {"path": "@HOME@/.claude/projects/*/*.jsonl", "parse": {"format": "json"}},
       {"path": "@HOME@/.claude/projects/*/*/subagents/*.jsonl", "parse": {"format": "json"}},
       {"path": "@HOME@/.claude/claude-quota.jsonl", "parse": {"format": "json"}},
-      {"path": "@HOME@/.codex/sessions/*/*/*/*.jsonl", "parse": {"format": "json"}}
+      {"path": "@HOME@/.codex/sessions/*/*/*/*.jsonl", "parse": {"format": "json"}},
+      {"path": "@HOME@/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl", "parse": {"format": "json"}},
+      {"path": "@HOME@/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl", "parse": {"format": "json"}}
     ]
   }
 }

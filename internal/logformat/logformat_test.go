@@ -462,6 +462,10 @@ func TestCommonDefaults(t *testing.T) {
 			lines: []string{`{"@timestamp":"2026-10-28T13:54:02.487181209Z","log":{"level":"INFO","logger":"org.springframework.boot.StartupInfoLogger"},"message":"Starting PetClinicApplication"}`},
 			want: []segment.Record{{Timestamp: time.Date(2026, 10, 28, 13, 54, 2, 487181209, time.UTC),
 				Columns: []segment.Column{str("level", "info"), str("log.logger", "org.springframework.boot.StartupInfoLogger"), str("message", "Starting PetClinicApplication")}}}},
+		{name: "created_at time",
+			lines: []string{`{"created_at":"2026-10-28T13:54:02Z","type":"USER_INPUT","content":"hi"}`},
+			want: []segment.Record{{Timestamp: time.Date(2026, 10, 28, 13, 54, 2, 0, time.UTC),
+				Columns: []segment.Column{str("content", "hi"), str("type", "USER_INPUT")}}}},
 		{name: "pm2's time prefix before json",
 			lines: []string{`2026-10-28T09:56:07: {"level":"info","message":"request done","request_id":"ab","duration_ms":1.5,"timestamp":"2026-10-28T13:56:07.123Z"}`},
 			want: []segment.Record{{Timestamp: time.Date(2026, 10, 28, 13, 56, 7, 123000000, time.UTC), Columns: []segment.Column{

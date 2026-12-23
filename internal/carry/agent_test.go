@@ -55,6 +55,8 @@ func TestCanonicalAgentFields(t *testing.T) {
 		{"grep is not memory use", `{"tool":{"name":"Grep","input":{"path":"/h/.claude/projects/p/memory"}}}`, map[string]string{"memory_op": ""}},
 		{"session identity", `{"type":"session.start","id":"event","data":{"session_id":"session"}}`, map[string]string{"run_id": "session"}},
 		{"context roles", `{"messages":[{"role":"user","content":"hello界"},{"role":"assistant","content":"world!"}]}`, map[string]string{"content_user_chars": "6", "content_assistant_chars": "6", "content_chars": "12"}},
+		{"antigravity user input", `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hello"}`, map[string]string{"content_role": "user", "content_user_chars": "5", "context_text_chars": "5", "content_chars": "5"}},
+		{"antigravity planner response", `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-3-flash-preview","input_tokens":100,"cache_read_tokens":20,"output_tokens":10,"thinking":"plan","tool_calls":[{"name":"read_file","args":{"Path":"\"/skills/review/SKILL.md\""}},{"name":"write_file","args":{"Path":"\"/home/u/.gemini/GEMINI.md\""}}]}`, map[string]string{"model": "gemini-3-flash-preview", "input_tokens": "100", "cache_read_tokens": "20", "output_tokens": "10", "content_role": "assistant", "context_thinking_chars": "4", "tool_name": `["read_file","write_file"]`, "tool_call_id": `[":1:0",":1:1"]`, "skill_name": "review", "memory_op": "write", "memory_name": "GEMINI.md"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := discoverLine(t, New(nil), tc.line)
@@ -177,26 +179,36 @@ func TestCanonicalRunState(t *testing.T) {
 // lines, once one holds an agent's content; a journal's login session or a build's trace id
 // before then is the line's own field.
 func TestRunsAreAnAgentsOnly(t *testing.T) {
-	runs := func(lines ...string) []string {
+	runs := func(path string, lines ...string) []string {
 		c := New(nil)
+		p, err := logformat.New(logformat.Config{Format: "json"})
+		require.NoError(t, err)
 		var got []string
 		for _, line := range lines {
-			run, _ := column(discoverLine(t, c, line), "run_id")
+			r, ok := p.Parse(line)
+			if !ok {
+				r, ok = p.Flush()
+			}
+			require.True(t, ok)
+			run, _ := column(c.Carry(path, r), "run_id")
 			got = append(got, run.Value.String)
 		}
 		return got
 	}
+	id := "c2732f2d-ba04-4472-b14a-517b1884a544"
 	for _, tc := range []struct {
-		name  string
-		lines []string
-		want  []string
+		name, path string
+		lines      []string
+		want       []string
 	}{
-		{"journal", []string{`{"SESSION_ID":"c58","MESSAGE":"New session c58 of user dev."}`,
+		{"journal", "session.jsonl", []string{`{"SESSION_ID":"c58","MESSAGE":"New session c58 of user dev."}`,
 			`{"MESSAGE":"layer cached","traceID":"e998406bf57ed0f9832b3d9319db90d9"}`, `{"MESSAGE":"Started unit"}`}, []string{"", "", ""}},
-		{"agent", []string{`{"sessionId":"s1","type":"user","message":{"role":"user","content":"hi"}}`,
+		{"agent", "session.jsonl", []string{`{"sessionId":"s1","type":"user","message":{"role":"user","content":"hi"}}`,
 			`{"type":"summary"}`}, []string{"s1", "s1"}},
+		{"antigravity path run id", "/home/u/.gemini/antigravity-cli/brain/" + id + "/.system_generated/logs/transcript.jsonl",
+			[]string{`{"type":"USER_INPUT","content":"hi"}`, `{"type":"GENERIC","content":"ok"}`}, []string{id, id}},
 	} {
-		assert.Equal(t, tc.want, runs(tc.lines...), tc.name)
+		assert.Equal(t, tc.want, runs(tc.path, tc.lines...), tc.name)
 	}
 }
 

@@ -11,8 +11,8 @@ changed, why, and the runs and events behind it.
   questions are answered from footers without reading rows.
 - **Built for agents and people.** The same typed tools power the web UI and an MCP server,
   so Claude Code, Codex or any MCP client can ask what is running, what changed and why.
-- **AI view.** Spend, context, cache, tools and outcomes for Claude Code, Codex, Gemini CLI,
-  Copilot CLI, LLM gateways and OpenTelemetry GenAI traces.
+- **AI view.** Spend, context, cache, tools and outcomes for Claude Code, Codex, Antigravity,
+  Gemini CLI, Copilot CLI, LLM gateways and OpenTelemetry GenAI traces.
 
 [How it works](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -36,10 +36,11 @@ Reach the querier through a port-forward:
 kubectl --context kind-datafocal -n datafocal port-forward svc/datafocal-querier 8080:8080
 ```
 
-An MCP client then connects to `http://localhost:8080/mcp`; Claude Code connects with:
+An MCP client then connects to `http://localhost:8080/mcp`; Claude Code and Antigravity connect with:
 
 ```
 claude mcp add --transport http DataFocal http://localhost:8080/mcp
+agy mcp add DataFocal http://localhost:8080/mcp
 ```
 
 Any querier replica serves any call, and a result is cut to `mcp_result_tokens` (20,000 by
@@ -49,8 +50,9 @@ default) so it fits the client's output limit. Ask it what is running first.
 
 On Linux with systemd and docker, `make install-local` builds the collector, querier and
 compactor into `~/.local/bin` and runs them as systemd user services over a MinIO container
-on localhost:9000. The collector follows this machine's journal and every Claude Code and
-Codex transcript under `~/.claude` and `~/.codex`, and a cAdvisor container samples the host
+on localhost:9000. The collector follows this machine's journal and every Claude Code,
+Codex and Antigravity transcript under `~/.claude`, `~/.codex`, `~/.gemini/antigravity` and
+`~/.gemini/antigravity-cli`, and a cAdvisor container samples the host
 and each docker container into the journal for the Resources view. With `CLAUDE_QUOTA=1` it also
 sets Claude Code's status line, unless you set one, to one that logs the account's quota for
 the AI view's Quota tab. The UI is at http://localhost:8080/ui/ and MCP at http://localhost:8080/mcp.
