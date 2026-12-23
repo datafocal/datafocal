@@ -89,6 +89,8 @@ export type Destination =
       vars?: Readonly<Record<string, string>>;
       query?: string;
       panel?: string;
+      // draft is a View document, as JSON, that a new view starts from.
+      draft?: string;
     }
   | {
       view: "ai";

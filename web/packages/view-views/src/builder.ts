@@ -223,14 +223,16 @@ function Body({ f, saved }: { f: Form; saved: boolean }): ReactElement {
   );
 }
 
-// Builder is a view's form beside its YAML: a new view without name, the
-// named one's otherwise, with the query param appended as a panel when given.
+// Builder is a view's form beside its YAML: a new view without name, from the draft param
+// when given, the named one's otherwise, with the query param appended as a panel when given.
 export function Builder(p: { client: DataFocalClient; name: string | undefined }): ReactElement {
   const { client, name } = p;
-  const { query } = useParams();
+  const { query, draft } = useParams();
   const time = useQueryRange();
-  const loaded = useAnswer(name ?? "", async () => {
-    const got: unknown = name ? (await client.call("get_view", { name })).data.document : undefined;
+  const loaded = useAnswer(name ?? draft ?? "", async () => {
+    const got: unknown = name
+      ? (await client.call("get_view", { name })).data.document
+      : draft && JSON.parse(draft);
     const doc = isDoc(got) ? got : fresh(time);
     return query ? added(doc, query) : doc;
   });
