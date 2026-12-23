@@ -96,10 +96,23 @@ interface Page {
   click?: string;
   shows?: string;
 }
-// Unset, PREVIEW_PAGES is every scenario's route, named for its view.
+// states are the pages past a route's first: a view, and its builder new, editing, with a
+// panel selected and with its YAML open.
+const edit = { path: "/ui/views/name=querier/mode=edit", ready: ".vw-edit" };
+const states: Page[] = [
+  { name: "views-view", path: "/ui/views/name=querier" },
+  { name: "views-new", path: "/ui/views/mode=new", ready: ".vw-add" },
+  { name: "views-edit", ...edit },
+  { name: "views-edit-panel", ...edit, click: ".vw-edit >> nth=2", shows: ".vw-insp" },
+  { name: "views-edit-yaml", ...edit, click: 'button:text-is("YAML")', shows: ".vw-yaml" },
+];
+// Unset, PREVIEW_PAGES is every scenario's route, named for its view, then the states.
 const pages: Page[] = process.env["PREVIEW_PAGES"]
   ? JSON.parse(process.env["PREVIEW_PAGES"])
-  : Object.keys(scenarios).map((path) => ({ name: path.slice("/ui/".length), path }));
+  : [
+      ...Object.keys(scenarios).map((path) => ({ name: path.slice("/ui/".length), path })),
+      ...states,
+    ];
 const out = process.env["PREVIEW_OUT"] ?? ".";
 const dist = new URL("../dist/", import.meta.url).pathname;
 
