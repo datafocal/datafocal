@@ -93,3 +93,69 @@ func TestOpenServesExtensionsAndMounts(t *testing.T) {
 		assert.Contains(t, string(body), tc.contains, tc.path)
 	}
 }
+
+// TestOpenSavesDefinitionsToStore pins that a querier configured with DefinitionsPrefix
+// reports writable and persists imported views and SLOs to the object store, so a fresh
+// querier over the same store loads them without any local volume.
+func TestOpenSavesDefinitionsToStore(t *testing.T) {
+	ctx := t.Context()
+	store := storage.NewFS(t.TempDir())
+	cat := catalog.New(store, "acme")
+	opts := Options{Catalog: cat, Store: store, DefinitionsPrefix: "acme/definitions/"}
+
+	app := Open(opts)
+	views, err := app.Tools().ListViews(ctx, tools.ListViewsRequest{})
+	require.NoError(t, err)
+	assert.True(t, views.Data.Writable)
+	assert.Empty(t, views.Data.Views)
+
+	const bundle = `apiVersion: openslo/v1
+kind: SLO
+metadata:
+  name: api-avail
+spec:
+  service: api
+  timeWindow:
+  - duration: 1d
+    isRolling: true
+  objectives:
+  - target: 0.99
+  indicator:
+    spec:
+      ratioMetric:
+        total:
+          metricSource: {type: DataFocal, spec: {query: '{service="api"}'}}
+        good:
+          metricSource: {type: DataFocal, spec: {query: '{service="api"} | status < 500'}}
+---
+apiVersion: datafocal/v1
+kind: View
+metadata:
+  name: api-overview
+spec:
+  title: API Overview
+  panels:
+  - kind: slo
+    slo: api-avail
+    grid: {x: 0, y: 0, w: 6, h: 4}
+`
+	dryRun := false
+	imported, err := app.Tools().ImportDefinitions(ctx, tools.ImportDefinitionsRequest{Content: bundle, DryRun: &dryRun})
+	require.NoError(t, err)
+	assert.True(t, imported.Data.Saved)
+
+	keys, err := store.List(ctx, "acme/definitions/", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"acme/definitions/slo/api-avail.yaml", "acme/definitions/view/api-overview.yaml"}, keys)
+
+	// A second querier replica with no local directory loads the saved view and SLO from store.
+	restarted := Open(opts)
+	views, err = restarted.Tools().ListViews(ctx, tools.ListViewsRequest{})
+	require.NoError(t, err)
+	require.Len(t, views.Data.Views, 1)
+	assert.Equal(t, "api-overview", views.Data.Views[0].Name)
+	slos, err := restarted.Tools().ListSLOs(ctx, tools.ListSLOsRequest{})
+	require.NoError(t, err)
+	require.Len(t, slos.Data.SLOs, 1)
+	assert.Equal(t, "api-avail", slos.Data.SLOs[0].Name)
+}

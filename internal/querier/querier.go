@@ -59,7 +59,10 @@ type Options struct {
 	MCPResultTokens int
 	// Definitions is the directory of SLO definitions; empty defines none.
 	Definitions string
-	SLO         slo.Config
+	// DefinitionsPrefix, when non-empty, reads and saves definitions in Store under this
+	// prefix (such as "<tenant>/definitions/"), layering over Definitions when both are set.
+	DefinitionsPrefix string
+	SLO               slo.Config
 	// Extensions add tools beside the built-in ones, each given the built-in tools to
 	// answer from.
 	Extensions []func(tools.Tools) []api.ToolDef
@@ -97,7 +100,11 @@ func Open(opts Options) App {
 	planner := plan.New(plan.Deps{Catalog: opts.Catalog, Reader: rd, Summary: store, Derived: opts.Derived, FooterReads: opts.FooterReads})
 	scanner := scan.New(rd, opts.Derived)
 	reader := series.New(planner, scanner)
-	a.slos = slo.New(definitions.Open(opts.Definitions, opts.SLO.Limits()), opts.Catalog, reader, opts.SLO)
+	defs := definitions.Open(opts.Definitions, opts.SLO.Limits())
+	if opts.DefinitionsPrefix != "" && opts.Store != nil {
+		defs = definitions.OpenStore(opts.Store, opts.DefinitionsPrefix, opts.Definitions, opts.SLO.Limits())
+	}
+	a.slos = slo.New(defs, opts.Catalog, reader, opts.SLO)
 	a.tools = tools.New(tools.Deps{
 		Catalog:   opts.Catalog,
 		Series:    series.Logged(reader),

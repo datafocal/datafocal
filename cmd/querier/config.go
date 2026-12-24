@@ -66,9 +66,19 @@ type QuerierConfig struct {
 	SLO         SLOSettings         `json:"slo"`
 }
 
-// DefinitionsSettings is the definitions directory; an empty Dir defines no SLOs.
+// DefinitionsSettings is where SLO and View definitions are read from and saved to.
+// When Store is true, definitions live in the object store under <tenant>/definitions/,
+// layered over Dir when Dir is also set.
 type DefinitionsSettings struct {
-	Dir string `json:"dir" envconfig:"DIR"`
+	Dir   string `json:"dir" envconfig:"DIR"`
+	Store bool   `json:"store" envconfig:"STORE"`
+}
+
+func (d DefinitionsSettings) prefix(tenant string) string {
+	if !d.Store {
+		return ""
+	}
+	return tenant + "/definitions/"
 }
 
 // SLOSettings is the operator-facing spelling of slo.Config.

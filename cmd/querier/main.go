@@ -77,7 +77,7 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	app := querier.Open(querier.Options{
 		Catalog: cat, Store: store, Summary: &summaryCfg, Derived: derived, FooterReads: cfg.FooterReads,
 		MaxInFlight: cfg.MaxInFlight, RequestMemBudget: budget, MCPResultTokens: cfg.MCPResultTokens,
-		Definitions: cfg.Definitions.Dir, SLO: cfg.SLO.Config(cfg.Retention),
+		Definitions: cfg.Definitions.Dir, DefinitionsPrefix: cfg.Definitions.prefix(cfg.Tenant), SLO: cfg.SLO.Config(cfg.Retention),
 	})
 	publishAnswerCache(app)
 
@@ -109,7 +109,8 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
-	slog.Default().Info("querier listening", "addr", cfg.Addr, "root", cfg.Root, "store", cmp.Or(cfg.Kind, "fs"), "tenant", cfg.Tenant)
+	slog.Default().Info("querier listening", "addr", cfg.Addr, "root", cfg.Root, "store", cmp.Or(cfg.Kind, "fs"), "tenant", cfg.Tenant,
+		"definitions_dir", cfg.Definitions.Dir, "definitions_store", cfg.Definitions.Store)
 
 	errChan := make(chan error, 1)
 	go func() {

@@ -145,24 +145,20 @@ querier:
   # cmd/querier's settings.
   config: {}
   env: {}
-  # The SLO and View definitions, read from one of these, first set first; none defines no SLOs.
+  # The SLO and View definitions. When store is true, edits saved from the UI live in the
+  # object store under <tenant>/definitions/ so every replica sees them without a volume;
+  # any files, existingConfigMap or image below are mounted read-only as seed definitions
+  # that saved objects override.
   definitions:
+    # Save and load definitions in the object store under <tenant>/definitions/.
+    # Set false for read-only definitions from the sources below.
+    store: true
     # file name: YAML document, such as querier-availability.yaml: |- ...
     files: {}
     # A ConfigMap of definition files.
     existingConfigMap: ""
     # An image with the files at /definitions (make definitions-image); needs the ImageVolume feature.
     image: ""
-    # Without it the definitions are read-only and the UI cannot save them. With it, they live
-    # on a volume the UI's edits are saved to, seeded at each start with each file above it
-    # lacks, so an edit outlives a restart and an upgrade. A querier sees only its own volume's
-    # edits, so this needs querier.replicas 1.
-    persistence:
-      enabled: false
-      size: 64Mi
-      storageClass: ""
-      # Copies the seed files in, as the querier's image has no shell.
-      seedImage: busybox:1.37
   service:
     type: ClusterIP
     port: 8080
