@@ -1,7 +1,11 @@
 package definitions
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/datafocal/datafocal/internal/storage"
 )
 
 var update = flag.Bool("update", false, "rewrite the normalized goldens under testdata")
@@ -208,7 +214,7 @@ func TestDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "team"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "team", "b.yml"), content, 0o644))
 	dir := Open(root, limits)
-	docs, errs := dir.Load()
+	docs, errs := dir.Load(t.Context())
 	assert.Empty(t, docs)
 	message := `SLO api-latency-prometheus is defined in both "a.yaml" and "team/b.yml"`
 	assert.Equal(t, []Error{{Path: "a.yaml", Name: "api-latency-prometheus", Field: "metadata.name", Message: message},
@@ -222,7 +228,7 @@ func TestDirectory(t *testing.T) {
 	require.True(t, dir.Writable())
 	// Saved until a change is reported, since the watch registers on its own goroutine.
 	require.Eventually(t, func() bool {
-		require.NoError(t, dir.Save(parsed))
+		require.NoError(t, dir.Save(t.Context(), parsed))
 		select {
 		case <-changed:
 			return true
@@ -233,7 +239,7 @@ func TestDirectory(t *testing.T) {
 	saved, err := os.ReadFile(filepath.Join(root, "slo", "api-latency-prometheus.yaml"))
 	require.NoError(t, err)
 	assert.Equal(t, string(content), string(saved))
-	docs, errs = dir.Load()
+	docs, errs = dir.Load(t.Context())
 	assert.Empty(t, errs)
 	parsed[0].Path = filepath.Join("slo", "api-latency-prometheus.yaml")
 	assert.Equal(t, parsed, docs)
@@ -242,7 +248,93 @@ func TestDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "..2026_11_14", "slo"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "..2026_11_14", "slo", "api-latency-prometheus.yaml"), content, 0o644))
 	require.NoError(t, os.Symlink("..2026_11_14", filepath.Join(root, "..data")))
-	docs, errs = dir.Load()
+	docs, errs = dir.Load(t.Context())
 	assert.Empty(t, errs)
 	assert.Equal(t, parsed, docs)
+}
+
+// TestStoreDirectory: OpenStore saves views and SLOs to the object store, layers saved
+// objects over a read-only seed directory, refuses multi-doc objects, logs saves and
+// reloads, and wakes a second replica's Watch when the store changes.
+func TestStoreDirectory(t *testing.T) {
+	ctx := t.Context()
+	store := storage.NewFS(t.TempDir())
+	seedDir := t.TempDir()
+	prom, err := os.ReadFile(filepath.Join("testdata", "prometheus.yaml"))
+	require.NoError(t, err)
+	viewYAML := []byte("apiVersion: datafocal/v1\nkind: View\nmetadata:\n  name: ops\nspec:\n  panels:\n  - grid: {h: 4, w: 6, x: 0, y: 0}\n    kind: slo\n    slo: api-latency-prometheus\n")
+	require.NoError(t, os.WriteFile(filepath.Join(seedDir, "seed.yaml"), prom, 0o444))
+	require.NoError(t, os.Chmod(seedDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(seedDir, 0o755) })
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	const prefix = "acme/definitions/"
+	d1 := OpenStore(store, prefix, seedDir, limits)
+	d2 := OpenStore(store, prefix, seedDir, limits).(*storeDirectory)
+	d2.poll = 20 * time.Millisecond
+
+	require.True(t, d1.Writable())
+	docs, errs := d1.Load(ctx)
+	require.Empty(t, errs)
+	require.Len(t, docs, 1)
+	assert.Equal(t, "api-latency-prometheus", docs[0].Name)
+	_, errs = d2.Load(ctx)
+	require.Empty(t, errs)
+
+	changed := make(chan struct{}, 4)
+	go func() { _ = d2.Watch(ctx, func() { changed <- struct{}{} }) }()
+
+	// Save a View referencing the seed SLO, and an edited copy of the seed SLO that overrides it.
+	edited := []byte(strings.ReplaceAll(string(prom), "0.99", "0.95"))
+	toSave, errs := Parse(append(append(edited, "\n---\n"...), viewYAML...), docs, limits)
+	require.Empty(t, errs)
+	require.NoError(t, d1.Save(ctx, toSave))
+
+	// Saved objects live under <prefix><kind>/<name>.yaml and reload cleanly.
+	gotSLO, err := store.GetSuffix(ctx, prefix+"slo/api-latency-prometheus.yaml", math.MaxInt64)
+	require.NoError(t, err)
+	assert.Contains(t, string(gotSLO), "0.95")
+	gotView, err := store.GetSuffix(ctx, prefix+"view/ops.yaml", math.MaxInt64)
+	require.NoError(t, err)
+	assert.Contains(t, string(gotView), "name: ops")
+
+	// Second replica sees the change via Watch and loads the overridden SLO + new View.
+	select {
+	case <-changed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for store Watch to report change")
+	}
+	reloaded, errs := d2.Load(ctx)
+	require.Empty(t, errs)
+	require.Len(t, reloaded, 2)
+	assert.Equal(t, 0.95, reloaded[0].SLO.Target)
+	assert.Equal(t, "ops", reloaded[1].View.Name)
+
+	// Refuses overwriting a multi-document object already in the store.
+	multiStore := storage.NewFS(t.TempDir())
+	require.NoError(t, multiStore.Put(ctx, prefix+"bundle.yaml", append(append(prom, "\n---\n"...), viewYAML...)))
+	require.ErrorContains(t, OpenStore(multiStore, prefix, "", limits).Save(ctx, toSave[:1]), "holds other documents too")
+
+	// Structured logs record both the object-store save and the watcher reload.
+	var savedLog, reloadedLog map[string]any
+	for dec := json.NewDecoder(&logs); dec.More(); {
+		var line map[string]any
+		require.NoError(t, dec.Decode(&line))
+		switch line["msg"] {
+		case "saved definitions":
+			savedLog = line
+		case "reloaded definitions":
+			reloadedLog = line
+		}
+	}
+	require.NotNil(t, savedLog)
+	assert.Equal(t, "object", savedLog["store"])
+	assert.Equal(t, prefix, savedLog["prefix"])
+	assert.Equal(t, 2.0, savedLog["count"])
+	require.NotNil(t, reloadedLog)
+	assert.Equal(t, prefix, reloadedLog["prefix"])
 }

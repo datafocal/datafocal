@@ -132,7 +132,7 @@ func New(dir definitions.Directory, cat catalog.Catalog, rd series.Reader, cfg C
 	cfg.MaxSeries, cfg.MaxGroups = cmp.Or(cfg.MaxSeries, DefaultMaxSeries), cmp.Or(cfg.MaxGroups, DefaultMaxGroups)
 	cfg.BackfillBytes = cmp.Or(cfg.BackfillBytes, DefaultBackfillBytes)
 	s := &store{dir: dir, cat: cat, rd: rd, cfg: cfg}
-	s.load()
+	s.load(context.Background())
 	return s
 }
 
@@ -148,13 +148,13 @@ func (s *store) Watch(ctx context.Context) error {
 	return s.dir.Watch(ctx, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.load()
+		s.load(ctx)
 	})
 }
 
 // load swaps in the directory's definitions whole, an SLO whose SLI is unchanged keeping its cells.
-func (s *store) load() {
-	docs, errs := s.dir.Load()
+func (s *store) load(ctx context.Context) {
+	docs, errs := s.dir.Load(ctx)
 	for _, e := range errs {
 		slog.Default().Warn("definition rejected", "path", e.Path, "name", e.Name, "field", e.Field, "error", e.Message)
 	}
@@ -376,10 +376,10 @@ func (s *store) Import(ctx context.Context, v catalog.Version, content []byte, s
 	if !save || len(docs) == 0 {
 		return out, nil
 	}
-	if err := s.dir.Save(docs); err != nil {
+	if err := s.dir.Save(ctx, docs); err != nil {
 		return nil, query.Invalidf("import_definitions: %v", err)
 	}
-	s.load()
+	s.load(ctx)
 	return out, nil
 }
 
