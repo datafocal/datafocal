@@ -1,0 +1,24 @@
+{
+  "formats": [{
+    "name": "vercel",
+    "syntax": "json",
+    "explicit": true,
+    "fields": {
+      "time": ["timestamp"],
+      "service": ["projectName", "projectId", "source"],
+      "host": ["host", "deploymentId", "executionRegion"],
+      "request_id": ["requestId"],
+      "level": ["level", "type~stderr"],
+      "message": ["message"]
+    },
+    "levels": {"": "error"},
+    "status_fields": ["statusCode", "proxy.statusCode"],
+    "message_join": ["proxy.method", "proxy.path"],
+    "set": {"service": "vercel", "level": "info"}
+  }],
+  "http": [{
+    "path": "/v1/logs/vercel",
+    "verify_header": "x-vercel-verify",
+    "format": "vercel"
+  }]
+}

@@ -107,6 +107,8 @@ linters:
             - github.com/hashicorp/golang-lru/v2
             # Concurrent misses for one footer make one read (internal/segment)
             - golang.org/x/sync/singleflight
+            # Token-bucket rate limits for HTTP push ingest (internal/httpingest)
+            - golang.org/x/time/rate
             # Column-chunk compression (internal/segment)
             - github.com/klauspost/compress/zstd
             # Filesystem notifications that wake followers (internal/tail)
@@ -147,6 +149,7 @@ linters:
             - github.com/FastFilter/xorfilter
             - github.com/hashicorp/golang-lru/v2
             - golang.org/x/sync/singleflight
+            - golang.org/x/time/rate
             - github.com/klauspost/compress/zstd
             - github.com/fsnotify/fsnotify
             - golang.org/x/sys/windows

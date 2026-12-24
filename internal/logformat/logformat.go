@@ -56,23 +56,31 @@ const formatAuto = "auto"
 // Format is how a line becomes a record: a regexp's named groups, or a JSON object's or
 // logfmt line's keys, are its columns, and Fields gives some of them a canonical meaning.
 type Format struct {
-	Name    string              `json:"name"`
-	Match   string              `json:"match,omitempty"`   // a regexp whose named groups are the columns
-	Syntax  string              `json:"syntax,omitempty"`  // "json", "logfmt" or "csv", for a format with no match
-	Require string              `json:"require,omitempty"` // a substring the line must hold, checked first
-	Fields  map[string][]string `json:"fields,omitempty"`  // a canonical name's source columns, the first present winning
-	Levels  map[string]string   `json:"levels,omitempty"`  // a level column's own words, or a severity's number
-	Drop    []string            `json:"drop,omitempty"`    // prefixes of the columns left out
-	Layout  string              `json:"layout,omitempty"`  // a time layout read in the local zone, given a year when it has none
-	Bytes   bool                `json:"bytes,omitempty"`   // a JSON list of bytes is the string they encode
-	Params  string              `json:"params,omitempty"`  // a column of [id name="value"...] elements, each param a column id.name
-	Columns []string            `json:"columns,omitempty"` // csv: each cell's column, by position
-	Comma   string              `json:"comma,omitempty"`   // csv: the separator, "," when empty
-	Decimal string              `json:"decimal,omitempty"` // "," reads 212,4 as 212.4
-	Set     map[string]string   `json:"set,omitempty"`     // constant string columns each record gains
-	match   *regexp.Regexp
-	set     []segment.Column // Set's columns, sorted by name
-	sources map[string]bool  // the column names Fields lists, set as formats load
+	Name         string                       `json:"name"`
+	Match        string                       `json:"match,omitempty"`         // a regexp whose named groups are the columns
+	Syntax       string                       `json:"syntax,omitempty"`        // "json", "logfmt" or "csv", for a format with no match
+	Require      string                       `json:"require,omitempty"`       // a substring the line must hold, checked first
+	Fields       map[string][]string          `json:"fields,omitempty"`        // a canonical name's source columns, the first present winning
+	Levels       map[string]string            `json:"levels,omitempty"`        // a level column's own words, or a severity's number
+	Drop         []string                     `json:"drop,omitempty"`          // prefixes of the columns left out
+	Layout       string                       `json:"layout,omitempty"`        // a time layout read in the local zone, given a year when it has none
+	Bytes        bool                         `json:"bytes,omitempty"`         // a JSON list of bytes is the string they encode
+	Params       string                       `json:"params,omitempty"`        // a column of [id name="value"...] elements, each param a column id.name
+	Columns      []string                     `json:"columns,omitempty"`       // csv: each cell's column, by position
+	Comma        string                       `json:"comma,omitempty"`         // csv: the separator, "," when empty
+	Decimal      string                       `json:"decimal,omitempty"`       // "," reads 212,4 as 212.4
+	Set          map[string]string            `json:"set,omitempty"`           // constant string columns each record gains
+	Explicit     bool                         `json:"explicit,omitempty"`      // only used when named, not tried by auto
+	Expand       []string                     `json:"expand,omitempty"`        // nested JSON array path expanded per element
+	Duration     []string                     `json:"duration,omitempty"`      // [start, end] time columns computing duration_ms
+	Values       map[string]map[string]string `json:"values,omitempty"`        // per-column value remapping
+	StatusFields []string                     `json:"status_fields,omitempty"` // HTTP status columns deriving level when unset
+	MessageJoin  []string                     `json:"message_join,omitempty"`  // columns joined into message when unset
+	MessageSep   string                       `json:"message_sep,omitempty"`   // separator for MessageJoin (" " when empty)
+	match        *regexp.Regexp
+	set          []segment.Column // Set's columns, sorted by name
+	fieldOrder   []string         // Fields keys, sorted once at load
+	sources      map[string]bool  // the column names Fields lists, set as formats load
 }
 
 // The canonical names besides segment's level, message, host and service, and the syntaxes.
@@ -138,6 +146,7 @@ func (f *Format) load() error {
 	for _, name := range slices.Sorted(maps.Keys(f.Set)) {
 		f.set = append(f.set, stringColumn(name, f.Set[name]))
 	}
+	f.fieldOrder = slices.Sorted(maps.Keys(f.Fields))
 	f.sources = map[string]bool{}
 	for _, sources := range f.Fields {
 		for _, source := range sources {
@@ -209,11 +218,21 @@ func (p *parser) ParseAll(line string) []segment.Record {
 	if !ok {
 		return nil
 	}
+	if p.declared != nil && len(p.declared.Expand) > 0 {
+		return p.parseParts(ts, expandByPath(body, p.declared.Expand))
+	}
 	parts := expand(body)
 	if len(parts) == 0 {
 		if r, ok := p.parseJoined(ts, body, lines); ok {
 			return []segment.Record{r}
 		}
+		return nil
+	}
+	return p.parseParts(ts, parts)
+}
+
+func (p *parser) parseParts(ts time.Time, parts []string) []segment.Record {
+	if len(parts) == 0 {
 		return nil
 	}
 	var rows []segment.Record
@@ -323,8 +342,8 @@ func (p *parser) parseBody(body string) segment.Record {
 func parseAuto(body string) segment.Record {
 	all, _ := formats() // New loaded them
 	for _, f := range all {
-		if f.Syntax == syntaxCSV && f.Require == "" {
-			continue // nearly any line has a comma
+		if f.Explicit || (f.Syntax == syntaxCSV && f.Require == "") {
+			continue // explicit formats are named only; nearly any line has a comma
 		}
 		if r, ok := f.apply(body); ok {
 			return r
@@ -440,29 +459,155 @@ func (f *Format) infer(s string) (value.Type, value.Value) {
 func (f *Format) record(cols []segment.Column) (r segment.Record, body string, hasBody bool) {
 	r.Columns = make([]segment.Column, 0, len(cols))
 	zoned := false
+	var targetBuf [2]fieldTarget
 	for _, col := range cols {
-		name, suffix, ok := f.canonical(col, cols)
-		keep := !ok && !slices.ContainsFunc(f.Drop, func(prefix string) bool { return strings.HasPrefix(col.Name, prefix) })
-		switch {
-		case f.Params != "" && col.Name == f.Params:
-			r.Columns, keep = append(r.Columns, params(col.Value.String)...), false
-		case !ok:
-		case name == fieldTime:
-			zoned, keep = f.setTime(&r, col, zoned)
-		case name == fieldBody:
-			body, hasBody = strings.TrimSuffix(value.Format(col.Type, col.Value), suffix), true
-		case !slices.Contains(canonicalNames, name):
-			col.Name, col.Value.String = name, strings.TrimSuffix(col.Value.String, suffix)
-			r.Columns = append(r.Columns, col)
-		default:
-			r.Columns = f.appendCanonical(r.Columns, name, strings.TrimSuffix(value.Format(col.Type, col.Value), suffix))
+		if f.Params != "" && col.Name == f.Params {
+			r.Columns = append(r.Columns, params(col.Value.String)...)
+			continue
 		}
-		if keep {
-			r.Columns = append(r.Columns, col)
+		targets := f.canonicalAll(targetBuf[:0], col, cols)
+		if len(targets) == 0 {
+			if !f.dropped(col.Name) {
+				r.Columns = append(r.Columns, col)
+			}
+			continue
+		}
+		for _, t := range targets {
+			var b string
+			var hb bool
+			zoned, b, hb = f.applyTarget(&r, col, t, zoned)
+			if hb {
+				body, hasBody = b, true
+			}
 		}
 	}
-	spanEnd(&r, cols)
+	f.applyExtras(&r, cols)
 	return r, body, hasBody
+}
+
+type fieldTarget struct{ name, suffix string }
+
+func (f *Format) dropped(name string) bool {
+	return slices.ContainsFunc(f.Drop, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+}
+
+func (f *Format) applyTarget(r *segment.Record, col segment.Column, t fieldTarget, zoned bool) (nowZoned bool, body string, hasBody bool) {
+	if t.name == fieldTime {
+		var keep bool
+		zoned, keep = f.setTime(r, col, zoned)
+		if keep && !f.dropped(col.Name) {
+			r.Columns = append(r.Columns, col)
+		}
+		return zoned, "", false
+	}
+	if t.name == fieldBody {
+		return zoned, strings.TrimSuffix(formatFieldValue(t.name, col), t.suffix), true
+	}
+	if len(f.Values[t.name]) > 0 {
+		if mapped, ok := f.Values[t.name][strings.TrimSuffix(formatFieldValue(t.name, col), t.suffix)]; ok {
+			r.Columns = append(r.Columns, stringColumn(t.name, mapped))
+		}
+		return zoned, "", false
+	}
+	if !slices.Contains(canonicalNames, t.name) {
+		col.Name, col.Value.String = t.name, strings.TrimSuffix(col.Value.String, t.suffix)
+		r.Columns = append(r.Columns, col)
+		return zoned, "", false
+	}
+	r.Columns = f.appendCanonical(r.Columns, t.name, strings.TrimSuffix(formatFieldValue(t.name, col), t.suffix))
+	return zoned, "", false
+}
+
+func formatFieldValue(name string, col segment.Column) string {
+	if name == segment.ColMessage && col.Type.Repeated() {
+		parts := make([]string, len(col.Value.List))
+		for i, v := range col.Value.List {
+			parts[i] = value.Format(col.Type.Scalar(), v)
+		}
+		return strings.Join(parts, " ")
+	}
+	return value.Format(col.Type, col.Value)
+}
+
+func (f *Format) applyExtras(r *segment.Record, cols []segment.Column) {
+	f.applyDuration(r, cols)
+	f.applyStatusLevel(r, cols)
+	f.applyMessageJoin(r, cols)
+}
+
+// applyDuration computes duration_ms from f.Duration (or OTLP's startTimeUnixNano/endTimeUnixNano),
+// setting the record's time to the end timestamp just as spanEnd does.
+func (f *Format) applyDuration(r *segment.Record, cols []segment.Column) {
+	if len(f.Duration) != 2 {
+		spanEnd(r, cols)
+		return
+	}
+	start, ok1 := f.findTime(cols, f.Duration[0])
+	end, ok2 := f.findTime(cols, f.Duration[1])
+	if !ok1 || !ok2 || end.Before(start) {
+		return
+	}
+	r.Timestamp = end
+	if !hasCol(r.Columns, segment.ColDurationMs) {
+		ms := float64(end.Sub(start)) / float64(time.Millisecond)
+		r.Columns = append(r.Columns, segment.Column{Name: segment.ColDurationMs, Type: value.TypeFloat, Value: value.Value{Float: ms}})
+	}
+}
+
+func (f *Format) findTime(cols []segment.Column, name string) (time.Time, bool) {
+	i := slices.IndexFunc(cols, func(c segment.Column) bool { return c.Name == name })
+	if i < 0 {
+		return time.Time{}, false
+	}
+	ts, _, ok := f.time(cols[i])
+	return ts, ok
+}
+
+func (f *Format) applyStatusLevel(r *segment.Record, cols []segment.Column) {
+	if len(f.StatusFields) == 0 || hasCol(r.Columns, segment.ColLevel) {
+		return
+	}
+	for _, name := range f.StatusFields {
+		i := slices.IndexFunc(cols, func(c segment.Column) bool { return c.Name == name })
+		if i < 0 {
+			continue
+		}
+		if code, err := strconv.ParseInt(value.Format(cols[i].Type, cols[i].Value), 10, 64); err == nil && code > 0 {
+			r.Columns = append(r.Columns, stringColumn(segment.ColLevel, statusLevel(code)))
+			return
+		}
+	}
+}
+
+func (f *Format) applyMessageJoin(r *segment.Record, cols []segment.Column) {
+	if len(f.MessageJoin) == 0 || hasCol(r.Columns, segment.ColMessage) {
+		return
+	}
+	var parts []string
+	for _, name := range f.MessageJoin {
+		if i := slices.IndexFunc(cols, func(c segment.Column) bool { return c.Name == name }); i >= 0 {
+			if s := strings.TrimSpace(formatFieldValue(segment.ColMessage, cols[i])); s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	if len(parts) > 0 {
+		r.Columns = append(r.Columns, stringColumn(segment.ColMessage, strings.Join(parts, cmp.Or(f.MessageSep, " "))))
+	}
+}
+
+func hasCol(cols []segment.Column, name string) bool {
+	return slices.ContainsFunc(cols, func(c segment.Column) bool { return c.Name == name })
+}
+
+func statusLevel(code int64) string {
+	if code >= 500 {
+		return levelError
+	}
+	if code >= 400 {
+		return levelWarn
+	}
+	return levelInfo
 }
 
 // spanEnd gives a span holding both its ends in unix nanoseconds, as OTLP's do, its end as
@@ -474,7 +619,7 @@ func spanEnd(r *segment.Record, cols []segment.Column) {
 		return
 	}
 	r.Timestamp = time.Unix(0, end).UTC()
-	if !slices.ContainsFunc(r.Columns, func(c segment.Column) bool { return c.Name == segment.ColDurationMs }) {
+	if !hasCol(r.Columns, segment.ColDurationMs) {
 		ms := float64(end-start) / float64(time.Millisecond)
 		r.Columns = append(r.Columns, segment.Column{Name: segment.ColDurationMs, Type: value.TypeFloat, Value: value.Value{Float: ms}})
 	}
@@ -507,22 +652,32 @@ func (f *Format) setTime(r *segment.Record, col segment.Column, zoned bool) (now
 // column of the same name supplies unless Fields lists the name's sources.
 var canonicalNames = []string{fieldTime, segment.ColLevel, fieldSeverity, segment.ColMessage, fieldBody, segment.ColHost, segment.ColService, fieldPID}
 
-// canonical is the canonical name col supplies and the suffix its source strips; col
-// supplies it unless a source listed before its own is present, except a time.
-func (f *Format) canonical(col segment.Column, cols []segment.Column) (name, suffix string, ok bool) {
-	fields := f.Fields
-	if f.sources != nil && !f.sources[col.Name] {
-		fields = nil
-	}
-	for name, sources := range fields {
-		for i, source := range sources {
-			if suffix, ok := supplies(col, source); ok && (name == fieldTime || !present(cols, sources[:i])) {
-				return name, suffix, true
+// canonicalAll appends every canonical target col supplies to dst in deterministic order.
+func (f *Format) canonicalAll(dst []fieldTarget, col segment.Column, cols []segment.Column) []fieldTarget {
+	if f.sources == nil || f.sources[col.Name] {
+		for _, name := range f.fieldOrder {
+			if suffix, ok := matchFieldSource(col, cols, name, f.Fields[name]); ok {
+				dst = append(dst, fieldTarget{name: name, suffix: suffix})
 			}
+		}
+		if len(dst) > 0 {
+			return dst
 		}
 	}
 	_, listed := f.Fields[col.Name]
-	return col.Name, "", (f.match != nil || f.Syntax == syntaxCSV) && !listed && slices.Contains(canonicalNames, col.Name)
+	if (f.match != nil || f.Syntax == syntaxCSV) && !listed && slices.Contains(canonicalNames, col.Name) {
+		return append(dst, fieldTarget{name: col.Name})
+	}
+	return dst
+}
+
+func matchFieldSource(col segment.Column, cols []segment.Column, name string, sources []string) (string, bool) {
+	for i, source := range sources {
+		if suffix, ok := supplies(col, source); ok && (name == fieldTime || !present(cols, sources[:i])) {
+			return suffix, true
+		}
+	}
+	return "", false
 }
 
 // supplies reports whether col is source, a name or name~suffix whose value ends in suffix.
@@ -839,15 +994,42 @@ func jsonAttributes(elems []any) map[string]any {
 }
 
 func attributeValue(v any) any {
-	if typed, ok := v.(map[string]any); ok && len(typed) == 1 {
-		for kind, scalar := range typed {
-			if kind == "intValue" {
-				return json.Number(fmt.Sprint(scalar))
-			}
-			return scalar
+	typed, ok := v.(map[string]any)
+	if !ok || len(typed) != 1 {
+		return v
+	}
+	for kind, scalar := range typed {
+		if kind == "intValue" {
+			return json.Number(fmt.Sprint(scalar))
 		}
+		if kind == "arrayValue" || kind == "kvlistValue" {
+			return unwrapOTLPContainer(kind, scalar)
+		}
+		return scalar
 	}
 	return v
+}
+
+func unwrapOTLPContainer(kind string, scalar any) any {
+	m, ok := scalar.(map[string]any)
+	if !ok {
+		return scalar
+	}
+	vals, ok := m["values"].([]any)
+	if !ok {
+		return scalar
+	}
+	if kind == "kvlistValue" {
+		if fields := jsonAttributes(vals); len(fields) > 0 {
+			return fields
+		}
+		return scalar
+	}
+	out := make([]any, len(vals))
+	for i, elem := range vals {
+		out[i] = attributeValue(elem)
+	}
+	return out
 }
 
 // collectKeys sets element i of each key path's list to its value in obj; a nested list
@@ -1234,10 +1416,63 @@ func timestamped(obj map[string]any) bool {
 	if !dated {
 		return false
 	}
-	for _, key := range []string{"body", "message", "attributes", "data", "content", "text", "msg"} {
+	for _, key := range []string{"body", "message", "attributes", "data", "content", "text", "msg", "name"} {
 		if _, ok := obj[key]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+// expandByPath expands a JSON object along nested array keys (case-insensitive), copying
+// parent envelope fields onto each leaf element.
+func expandByPath(line string, path []string) []string {
+	obj, ok := decodeJSON(line)
+	if !ok {
+		return nil
+	}
+	leaves := expandPathMaps(obj, path)
+	out := make([]string, 0, len(leaves))
+	for _, row := range leaves {
+		if data, err := json.Marshal(row); err == nil {
+			out = append(out, string(data))
+		}
+	}
+	return out
+}
+
+func expandPathMaps(obj map[string]any, path []string) []map[string]any {
+	if len(path) == 0 {
+		return []map[string]any{obj}
+	}
+	key, elems := findArrayField(obj, path[0])
+	if len(elems) == 0 {
+		return nil
+	}
+	var out []map[string]any
+	for _, elem := range elems {
+		child, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		row := maps.Clone(obj)
+		delete(row, key)
+		maps.Copy(row, child)
+		out = append(out, expandPathMaps(row, path[1:])...)
+	}
+	return out
+}
+
+func findArrayField(obj map[string]any, target string) (string, []any) {
+	if v, ok := obj[target]; ok {
+		elems, _ := v.([]any)
+		return target, elems
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, target) {
+			elems, _ := v.([]any)
+			return k, elems
+		}
+	}
+	return "", nil
 }

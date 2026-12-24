@@ -1,0 +1,68 @@
+{
+  "formats": [
+    {
+      "name": "cloudflare_worker_log",
+      "syntax": "json",
+      "explicit": true,
+      "expand": ["Logs"],
+      "fields": {
+        "time": ["TimestampMs", "timestamp", "EventTimestampMs", "eventTimestamp"],
+        "service": ["ScriptName", "scriptName"],
+        "host": ["Event.Request.CF.colo", "event.request.cf.colo", "DispatchNamespace", "dispatchNamespace"],
+        "level": ["Level", "level"],
+        "message": ["Message", "message"],
+        "outcome": ["Outcome", "outcome"],
+        "http.method": ["Event.Request.Method", "event.request.method"],
+        "http.url": ["Event.Request.URL", "event.request.url"],
+        "http.status_code": ["Event.Response.Status", "event.response.status"]
+      },
+      "set": {"service": "cloudflare", "level": "info"},
+      "drop": ["Event.", "event.", "Exceptions", "exceptions", "ScriptVersion", "scriptVersion"]
+    },
+    {
+      "name": "cloudflare_worker_exception",
+      "syntax": "json",
+      "explicit": true,
+      "expand": ["Exceptions"],
+      "fields": {
+        "time": ["TimestampMs", "timestamp", "EventTimestampMs", "eventTimestamp"],
+        "service": ["ScriptName", "scriptName"],
+        "host": ["Event.Request.CF.colo", "event.request.cf.colo", "DispatchNamespace", "dispatchNamespace"],
+        "exception.name": ["Name", "name"],
+        "outcome": ["Outcome", "outcome"],
+        "http.method": ["Event.Request.Method", "event.request.method"],
+        "http.url": ["Event.Request.URL", "event.request.url"],
+        "http.status_code": ["Event.Response.Status", "event.response.status"]
+      },
+      "message_join": ["Name", "Message"],
+      "message_sep": ": ",
+      "set": {"service": "cloudflare", "level": "error"},
+      "drop": ["Message", "message", "Event.", "event.", "Logs", "logs", "ScriptVersion", "scriptVersion"]
+    },
+    {
+      "name": "cloudflare",
+      "syntax": "json",
+      "explicit": true,
+      "fields": {
+        "time": ["EdgeEndTimestamp", "EdgeStartTimestamp", "EventTimestampMs", "eventTimestamp"],
+        "service": ["ScriptName", "scriptName", "ZoneName", "ClientRequestHost"],
+        "host": ["ClientRequestHost", "Event.Request.CF.colo", "event.request.cf.colo", "DispatchNamespace", "dispatchNamespace"],
+        "request_id": ["RayID"],
+        "outcome": ["Outcome", "outcome"],
+        "http.method": ["Event.Request.Method", "event.request.method"],
+        "http.url": ["Event.Request.URL", "event.request.url"],
+        "http.status_code": ["Event.Response.Status", "event.response.status"]
+      },
+      "duration": ["EdgeStartTimestamp", "EdgeEndTimestamp"],
+      "status_fields": ["EdgeResponseStatus", "Event.Response.Status", "event.response.status"],
+      "message_join": ["ClientRequestMethod", "ClientRequestURI", "Event.Request.Method", "Event.Request.URL"],
+      "set": {"service": "cloudflare"},
+      "drop": ["Event.", "event.", "Logs", "logs", "Exceptions", "exceptions", "ScriptVersion", "scriptVersion"]
+    }
+  ],
+  "http": [{
+    "path": "/v1/logs/cloudflare",
+    "expand": ["cloudflare_worker_log", "cloudflare_worker_exception"],
+    "format": "cloudflare"
+  }]
+}

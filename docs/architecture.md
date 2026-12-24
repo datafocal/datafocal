@@ -103,6 +103,11 @@ Each package does one step. Its API is one interface, per [STYLE.md](STYLE.md).
    each line through steps 2–4, the lines of different files parsed at once and collected
    in the order read, and saves how far it got in each source after every flush, so a
    restart resumes there. It stores nothing.
+   - **`httpingest`** is an opt-in HTTP and OTLP/HTTP push ingest server (off by default)
+     whose endpoints and payload mappings are declared as `"http"` sections in
+     `internal/producers/*.json` (and `ingest.producers_dir`), feeding pushed records
+     through `ingest`'s carry, identity, and collector pipeline so adding a new provider
+     format is a JSON file and no Go.
 2. **`tail`** reads one file and returns each complete new line with its byte offset. It
    keeps reading across log rotation, and waits on filesystem notifications rather than
    polling, so an idle file costs nothing. It also follows a command that writes one JSON
