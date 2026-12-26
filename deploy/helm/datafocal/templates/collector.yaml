@@ -67,8 +67,21 @@ spec:
             - name: DATAFOCAL_INGEST_PRODUCERSDIR
               value: /etc/datafocal/producers
             {{- end }}
+            {{- if $.Values.httpIngest.enabled }}
+            - name: DATAFOCAL_HTTP_LISTEN
+              value: {{ printf ":%v" $.Values.httpIngest.port | quote }}
+            {{- end }}
             {{- include "datafocal.extraEnv" .env | nindent 12 }}
           {{- include "datafocal.envFrom" $ | nindent 10 }}
+          {{- if $.Values.httpIngest.enabled }}
+          ports:
+            - name: otlp-http
+              containerPort: {{ $.Values.httpIngest.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: otlp-http
+          {{- end }}
           resources: {{- toYaml .resources | nindent 12 }}
           securityContext:
             readOnlyRootFilesystem: true
@@ -124,5 +137,20 @@ spec:
         {{- with .extraVolumes }}
         {{- tpl (toYaml .) $ | nindent 8 }}
         {{- end }}
+{{- if $.Values.httpIngest.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-collector-ingest
+  labels: {{- include "datafocal.labels" $ | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "datafocal.selector" (list $ "collector") | nindent 4 }}
+  ports:
+    - name: otlp-http
+      port: {{ $.Values.httpIngest.port }}
+      targetPort: otlp-http
+{{- end }}
 {{- end }}
 {{- end }}

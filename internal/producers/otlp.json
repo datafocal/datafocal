@@ -1,0 +1,70 @@
+{
+  "formats": [
+    {
+      "name": "otlp_log",
+      "syntax": "json",
+      "explicit": true,
+      "expand": ["resourceLogs", "scopeLogs", "logRecords"],
+      "fields": {
+        "time": ["timeUnixNano", "observedTimeUnixNano"],
+        "service": ["service.name"],
+        "host": ["host.name", "k8s.node.name", "k8s.pod.name", "faas.instance", "cloud.region"],
+        "pod": ["k8s.pod.name"],
+        "namespace": ["k8s.namespace.name"],
+        "container": ["k8s.container.name"],
+        "level": ["severityText", "severityNumber"],
+        "message": ["body.stringValue", "body.bytesValue", "body.intValue", "body.doubleValue", "body.boolValue"],
+        "trace_id": ["traceId"],
+        "span_id": ["spanId"]
+      },
+      "levels": {
+        "1": "debug", "2": "debug", "3": "debug", "4": "debug",
+        "5": "debug", "6": "debug", "7": "debug", "8": "debug",
+        "9": "info", "10": "info", "11": "info", "12": "info",
+        "13": "warn", "14": "warn", "15": "warn", "16": "warn",
+        "17": "error", "18": "error", "19": "error", "20": "error",
+        "21": "fatal", "22": "fatal", "23": "fatal", "24": "fatal"
+      },
+      "drop": ["severityNumber", "scope.", "flags", "dropped"]
+    },
+    {
+      "name": "otlp_span",
+      "syntax": "json",
+      "explicit": true,
+      "expand": ["resourceSpans", "scopeSpans", "spans"],
+      "fields": {
+        "time": ["endTimeUnixNano", "startTimeUnixNano"],
+        "service": ["service.name"],
+        "host": ["host.name", "k8s.node.name", "k8s.pod.name", "faas.instance", "cloud.region"],
+        "pod": ["k8s.pod.name"],
+        "namespace": ["k8s.namespace.name"],
+        "container": ["k8s.container.name"],
+        "trace_id": ["traceId"],
+        "span_id": ["spanId"],
+        "parent_span_id": ["parentSpanId"],
+        "name": ["name"],
+        "status": ["status.code"],
+        "level": ["status.code"],
+        "message": ["status.message"]
+      },
+      "values": {
+        "status": {
+          "0": "unset", "1": "ok", "2": "error",
+          "STATUS_CODE_UNSET": "unset", "STATUS_CODE_OK": "ok", "STATUS_CODE_ERROR": "error",
+          "OK": "ok", "ERROR": "error"
+        }
+      },
+      "levels": {
+        "0": "info", "1": "info", "2": "error",
+        "STATUS_CODE_UNSET": "info", "STATUS_CODE_OK": "info", "STATUS_CODE_ERROR": "error",
+        "OK": "info", "ERROR": "error"
+      },
+      "set": {"status": "unset", "level": "info"},
+      "drop": ["startTimeUnixNano", "endTimeUnixNano", "scope.", "flags", "dropped", "kind", "traceState", "events", "links"]
+    }
+  ],
+  "http": [
+    {"path": "/v1/logs", "expand": ["otlp_log"], "format": "json"},
+    {"path": "/v1/traces", "object_only": true, "expand": ["otlp_span"]}
+  ]
+}

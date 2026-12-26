@@ -660,3 +660,50 @@ func TestCarryStateKeepsTheMostRecentlyWrittenFiles(t *testing.T) {
 	assert.Same(t, a, in.carryFile("a.log"))
 	assert.NotSame(t, b, in.carryFile("b.log"))
 }
+
+// Pushed records through Sink run through carry, identity, ingest tagging and the single
+// collector, designating hostless records with the collector's host as ingest.
+func TestSinkProcessesPushedRecords(t *testing.T) {
+	t0 := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	var got []segment.Record
+	flushes := 0
+	in, err := New(Config{Host: "node-7", FlushInterval: time.Hour, PushOnly: true}, collector.Fake{
+		CollectFn: func(r segment.Record) (collector.CollectResult, error) {
+			slices.SortFunc(r.Columns, func(a, b segment.Column) int { return strings.Compare(a.Name, b.Name) })
+			got = append(got, r)
+			return collector.CollectResult{}, nil
+		},
+		FlushFn: func() ([]segment.Descriptor, error) { flushes++; return nil, nil },
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- in.Run(ctx) }()
+
+	sink := in.Sink()
+	for _, r := range []segment.Record{
+		segment.LogRecord(t0, "info", "completion", map[string]string{"service": "ai-gw", "request.model": "claude-sonnet-4", "session.id": "s-1"}),
+		segment.LogRecord(t0, "warn", "edge hit", map[string]string{"service": "storefront", "host": "shop.vercel.app"}),
+		segment.LogRecord(t0, "info", "bare", nil),
+	} {
+		_, err := sink.Collect(context.Background(), r)
+		require.NoError(t, err)
+	}
+	cancel()
+	require.NoError(t, <-done)
+	assert.Equal(t, 1, flushes)
+	require.Len(t, got, 3)
+
+	assert.Equal(t, "ai-gw", got[0].Text(segment.ColService))
+	assert.Equal(t, "ingest:node-7", got[0].Text(segment.ColHost))
+	assert.Equal(t, "http", got[0].Text("ingest"))
+	assert.Equal(t, "claude-sonnet-4", got[0].Text("model"))
+	assert.Equal(t, "s-1", got[0].Text("run_id"))
+
+	assert.Equal(t, "shop.vercel.app", got[1].Text(segment.ColHost))
+	assert.Equal(t, "http", got[1].Text("ingest"))
+
+	assert.Equal(t, "http-ingest", got[2].Text(segment.ColService))
+	assert.Equal(t, "ingest:node-7", got[2].Text(segment.ColHost))
+	assert.Equal(t, "http", got[2].Text("ingest"))
+}

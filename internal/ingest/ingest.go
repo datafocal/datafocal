@@ -44,6 +44,9 @@ const offsetsKey = "offsets.json"
 type Ingest interface {
 	Run(ctx context.Context) error   // until ctx ends, then flushes
 	Drain(ctx context.Context) error // every matched file from its start to EOF, in record-time order, then flushes
+	// Sink returns a collector.Collector that routes pushed records through ingest's
+	// carry, identity and collector pipeline.
+	Sink() collector.Collector
 }
 
 type Config struct {
@@ -57,7 +60,9 @@ type Config struct {
 	// sources are globbed for new files; the collector's own age check only runs when a
 	// line does.
 	FlushInterval time.Duration `json:"-"`
-	Carry         []carry.Rule  `json:"carry"` // nil discovers links
+	// PushOnly skips file discovery and tailing so only records pushed through Sink are processed.
+	PushOnly bool         `json:"-" ignored:"true"`
+	Carry    []carry.Rule `json:"carry"` // nil discovers links
 	// Workers is how many files' lines are parsed at once, GOMAXPROCS when zero.
 	Workers int `json:"workers"`
 	// CarriedFiles is how many files keep carry state, the least recently written dropped,
@@ -131,8 +136,10 @@ type ingest struct {
 	carrier *lru.Cache[string, carry.Carrier]
 	// cuts holds the offsets as of each batch the collector cut and has not yet reported
 	// durable, oldest first; a batch's are saved once it is.
-	cuts    []cut
-	unsaved bool // offsets changed since they were last saved
+	mu         sync.Mutex // serializes file-loop and Sink() calls into collector/cuts/carry
+	cuts       []cut
+	unsaved    bool // offsets changed since they were last saved
+	ingestHost string
 }
 
 // cut is the offsets as of one cut batch, and whether they had changed since the last
@@ -163,26 +170,46 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 		return nil, fmt.Errorf("ingest: %w", err)
 	}
 	cfg.Sources = sources
-	if cfg.StateDir == "" {
-		return nil, errors.New("ingest: state dir is required")
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	var state storage.Store
+	offsets := map[string]tail.Position{}
+	if cfg.StateDir != "" {
+		if offsets, err = loadOffsets(cfg.StateDir); err != nil {
+			return nil, err
+		}
+		state = storage.NewFS(cfg.StateDir)
+	}
+	host := cfg.Host
+	if host == "" {
+		host, _ = os.Hostname()
+	}
+	ingestHost := "ingest"
+	if host != "" {
+		ingestHost = "ingest:" + host
+	}
+	return &ingest{cfg: cfg, collector: c, resolver: identity.New(cfg.Host), parsers: map[string]logformat.Parser{},
+		redacted: map[string][]string{}, labeled: map[string][]segment.Column{}, dated: map[string]time.Time{},
+		state: state, offsets: offsets, pending: map[string][]tail.Position{}, ingestHost: ingestHost}, nil
+}
+
+func validateConfig(cfg Config) error {
+	if !cfg.PushOnly && cfg.StateDir == "" {
+		return errors.New("ingest: state dir is required")
 	}
 	if cfg.FlushInterval <= 0 {
-		return nil, errors.New("ingest: flush interval must be positive")
+		return errors.New("ingest: flush interval must be positive")
 	}
 	if cfg.CarriedFiles < 0 {
-		return nil, errors.New("ingest: carried files must not be negative")
+		return errors.New("ingest: carried files must not be negative")
 	}
 	for _, src := range cfg.Sources {
 		if err := src.check(cfg.RedactKey); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	offsets, err := loadOffsets(cfg.StateDir)
-	if err != nil {
-		return nil, err
-	}
-	return &ingest{cfg: cfg, collector: c, resolver: identity.New(cfg.Host), parsers: map[string]logformat.Parser{},
-		redacted: map[string][]string{}, labeled: map[string][]segment.Column{}, dated: map[string]time.Time{}, state: storage.NewFS(cfg.StateDir), offsets: offsets, pending: map[string][]tail.Position{}}, nil
+	return nil
 }
 
 // check refuses a source of no known kind, a command with no argv, a format logformat can't
@@ -214,6 +241,9 @@ func loadSources(cfg Config) ([]Source, error) {
 	}
 	if _, err := producers.Section[Source]("sources"); err != nil {
 		return nil, err
+	}
+	if cfg.PushOnly {
+		return nil, nil
 	}
 	if len(cfg.Sources) > 0 {
 		return cfg.Sources, nil
@@ -315,26 +345,28 @@ func loadOffsets(dir string) (map[string]tail.Position, error) {
 // Run collects lines on one goroutine, so the offsets it saves after a flush never run
 // ahead of what that flush made durable.
 func (i *ingest) Run(ctx context.Context) (err error) {
-	watcher, err := tail.NewWatcher()
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, watcher.Close()) }()
-	followCtx, stop := context.WithCancel(ctx)
 	lines := make(chan sourceLine, batchLines)
 	errs := make(chan error)
-	var following sync.WaitGroup
-	defer following.Wait()
-	defer stop()
-	open := func() error {
-		return i.open(followCtx, watcher, func(path string, f tail.Follower) {
-			following.Go(func() { follow(followCtx, path, f, lines, errs) })
-		})
+	open := func() error { return nil }
+	if !i.cfg.PushOnly {
+		watcher, err := tail.NewWatcher()
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, watcher.Close()) }()
+		followCtx, stop := context.WithCancel(ctx)
+		var following sync.WaitGroup
+		defer following.Wait()
+		defer stop()
+		open = func() error {
+			return i.open(followCtx, watcher, func(path string, f tail.Follower) {
+				following.Go(func() { follow(followCtx, path, f, lines, errs) })
+			})
+		}
+		if err := open(); err != nil {
+			return err
+		}
 	}
-	if err := open(); err != nil {
-		return err
-	}
-
 	ticker := time.NewTicker(i.cfg.FlushInterval)
 	defer ticker.Stop()
 	for {
@@ -342,22 +374,69 @@ func (i *ingest) Run(ctx context.Context) (err error) {
 		case <-ctx.Done():
 			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 			defer cancel()
+			i.mu.Lock()
+			defer i.mu.Unlock()
 			return i.flush(flushCtx)
 		case err := <-errs:
+			i.mu.Lock()
+			defer i.mu.Unlock()
 			return errors.Join(err, i.flush(ctx))
 		case <-ticker.C:
-			if err := i.cut(ctx); err != nil {
-				return err
-			}
-			if err := open(); err != nil {
+			if err := i.tick(ctx, open); err != nil {
 				return err
 			}
 		case sl := <-lines:
-			if err := i.collect(ctx, take(sl, lines)...); err != nil {
+			i.mu.Lock()
+			err := i.collect(ctx, take(sl, lines)...)
+			i.mu.Unlock()
+			if err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func (i *ingest) tick(ctx context.Context, open func() error) error {
+	i.mu.Lock()
+	err := i.cut(ctx)
+	i.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return open()
+}
+
+func (i *ingest) Sink() collector.Collector { return pushSink{in: i} }
+
+type pushSink struct{ in *ingest }
+
+func (s pushSink) Collect(ctx context.Context, r segment.Record) (collector.CollectResult, error) {
+	s.in.mu.Lock()
+	defer s.in.mu.Unlock()
+	stream := cmp.Or(colValue(r, segment.ColService), "http-ingest")
+	r = s.in.carryFile(stream).Carry(stream, r)
+	if !hasColumn(r, "ingest") {
+		r.Columns = append(r.Columns, text("ingest", "http"))
+	}
+	if !hasColumn(r, segment.ColHost) {
+		r.Columns = append(r.Columns, text(segment.ColHost, s.in.ingestHost))
+	}
+	return collector.CollectResult{}, s.in.collectRecord(ctx, stream, r, 0)
+}
+
+func (pushSink) Cut(context.Context) (collector.CollectResult, error) {
+	return collector.CollectResult{}, nil
+}
+
+func (pushSink) Flush(context.Context) ([]segment.Descriptor, error) { return nil, nil }
+
+func colValue(r segment.Record, name string) string {
+	for _, c := range r.Columns {
+		if c.Name == name {
+			return value.Format(c.Type, c.Value)
+		}
+	}
+	return ""
 }
 
 // drained is one file Drain reads, and the next record parsed from it while ok.
@@ -814,6 +893,9 @@ func (i *ingest) saveOffsets(ctx context.Context) error {
 }
 
 func (i *ingest) put(ctx context.Context, offsets map[string]tail.Position) error {
+	if i.state == nil {
+		return nil
+	}
 	data, err := json.Marshal(offsets)
 	if err != nil {
 		return fmt.Errorf("ingest: marshal offsets: %w", err)

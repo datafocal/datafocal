@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/collector"
+	"github.com/datafocal/datafocal/internal/httpingest"
 	"github.com/datafocal/datafocal/internal/ingest"
 	"github.com/datafocal/datafocal/internal/kubeevents"
 	"github.com/datafocal/datafocal/internal/service"
@@ -33,7 +35,6 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load collector config: %w", err)
 	}
-
 	store, err := cfg.Open()
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -52,19 +53,47 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create collector: %w", err)
 	}
 	cfg.Ingest.FlushInterval = cfg.FlushInterval
+	cfg.Ingest.PushOnly = !cfg.hasInput(inputFiles)
 	in, err := ingest.New(cfg.Ingest, c)
 	if err != nil {
 		return fmt.Errorf("create ingest: %w", err)
 	}
+	var httpSrv httpingest.Server
+	if cfg.hasInput(inputHTTP) {
+		if httpSrv, err = httpingest.New(cfg.HTTP, in.Sink(), logger); err != nil {
+			return fmt.Errorf("create http ingest: %w", err)
+		}
+	}
 
 	logger.Info("collector following sources", "sources", len(cfg.Ingest.Sources), "root", cfg.Root)
 	return service.Run(func(ctx context.Context) error {
-		if err := in.Run(ctx); err != nil {
+		if err := runCollector(ctx, in, httpSrv); err != nil {
 			return err
 		}
 		logger.Info("collector stopped", "reason", context.Cause(ctx))
 		return nil
 	})
+}
+
+// runCollector stops the HTTP server before stopping ingest so in-flight HTTP requests
+// finish through ingest's pipeline before the final flush.
+func runCollector(ctx context.Context, in ingest.Ingest, httpSrv httpingest.Server) error {
+	if httpSrv == nil {
+		return in.Run(ctx)
+	}
+	ingestCtx, stopIngest := context.WithCancel(context.Background())
+	httpCtx, stopHTTP := context.WithCancel(ctx)
+	defer stopHTTP()
+
+	ingestErr := make(chan error, 1)
+	go func() {
+		err := in.Run(ingestCtx)
+		stopHTTP()
+		ingestErr <- err
+	}()
+	httpErr := httpSrv.Run(httpCtx)
+	stopIngest()
+	return errors.Join(httpErr, <-ingestErr)
 }
 
 // events writes the cluster's Events and container states to stdout for the node's

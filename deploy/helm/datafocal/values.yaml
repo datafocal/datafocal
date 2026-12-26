@@ -89,6 +89,11 @@ collector:
   extraVolumes: []
   extraVolumeMounts: []
 
+# Opt-in HTTP and OTLP/HTTP push ingest on the collector (POST /v1/logs, /v1/traces).
+httpIngest:
+  enabled: false
+  port: 4318
+
 # One pod writing the API server's Events and container states to stdout, for the node's
 # collector to read. It holds no store credentials.
 clusterEvents:
