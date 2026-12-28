@@ -22,10 +22,10 @@
     "coverage": 1,
     "approx": false,
     "cost": {
-      "gets": 335,
+      "gets": 255,
       "bytes_read": 1685,
-      "footers_decoded": 322,
-      "segments": 333
+      "footers_decoded": 242,
+      "segments": 251
     },
     "token_estimate": 80
   }

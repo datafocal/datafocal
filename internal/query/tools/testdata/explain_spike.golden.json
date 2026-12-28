@@ -53,10 +53,10 @@
     "coverage": 1,
     "approx": false,
     "cost": {
-      "gets": 965,
-      "bytes_read": 587001,
+      "gets": 1085,
+      "bytes_read": 1639278,
       "footers_decoded": 322,
-      "segments": 644
+      "segments": 704
     },
     "token_estimate": 190
   }
