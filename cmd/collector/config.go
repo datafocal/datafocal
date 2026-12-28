@@ -77,6 +77,7 @@ func loadConfig(args []string) (settings, error) {
 	flags.DurationVar(&cfg.FlushInterval, "flush-interval", cfg.FlushInterval, "segment flush interval, such as 30s or 1m")
 	flags.Int64Var(&cfg.FlushBytes, "flush-bytes", cfg.FlushBytes, "segment flush byte threshold")
 	flags.IntVar(&cfg.MaxRows, "max-rows", cfg.MaxRows, "segment flush row threshold")
+	flags.BoolVar(&cfg.Ingest.AIOnly, "ai-only", cfg.Ingest.AIOnly, "discover only AI agent session files, skipping host logs")
 	flags.StringVar(&cfg.HTTP.Listen, "http-listen", cfg.HTTP.Listen, "address for HTTP/OTLP push ingest (empty disables)")
 	flags.Func("inputs", "comma-separated ingest inputs to run, such as files,http (default: files plus configured listeners)", func(v string) error {
 		cfg.Inputs = []string{v}

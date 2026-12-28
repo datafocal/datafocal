@@ -18,7 +18,7 @@ import (
 
 func TestLoadConfigPrecedence(t *testing.T) {
 	// Unset rather than empty, since a set variable overrides the file even when empty.
-	for _, key := range []string{"ROOT", "TENANT", "STREAM_LABELS", "FLUSH_INTERVAL", "FLUSH_BYTES", "MAX_ROWS", "FLUSH_ALIGNMENT", "INGEST_HOST", "HTTP_LISTEN", "INPUTS"} {
+	for _, key := range []string{"ROOT", "TENANT", "STREAM_LABELS", "FLUSH_INTERVAL", "FLUSH_BYTES", "MAX_ROWS", "FLUSH_ALIGNMENT", "INGEST_HOST", "INGEST_AI_ONLY", "HTTP_LISTEN", "INPUTS"} {
 		t.Setenv("DATAFOCAL_"+key, "")
 		require.NoError(t, os.Unsetenv("DATAFOCAL_"+key))
 	}
@@ -81,6 +81,17 @@ func TestLoadConfigPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, got.hasInput("files"))
 	assert.False(t, got.hasInput("http"))
+	assert.False(t, got.Ingest.AIOnly)
+
+	t.Setenv("DATAFOCAL_INGEST_AI_ONLY", "true")
+	got, err = loadConfig(nil)
+	require.NoError(t, err)
+	assert.True(t, got.Ingest.AIOnly)
+
+	t.Setenv("DATAFOCAL_INGEST_AI_ONLY", "false")
+	got, err = loadConfig([]string{"--ai-only"})
+	require.NoError(t, err)
+	assert.True(t, got.Ingest.AIOnly)
 
 	t.Setenv("DATAFOCAL_CONFIG_FILE", filepath.Join(t.TempDir(), "missing.json"))
 	_, err = loadConfig(nil)

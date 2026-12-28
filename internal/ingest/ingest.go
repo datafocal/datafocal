@@ -70,6 +70,8 @@ type Config struct {
 	CarriedFiles int `json:"carried_files"`
 	// ProducersDir holds more producer files, read once at New after the embedded ones.
 	ProducersDir string `json:"producers_dir"`
+	// AIOnly discovers only AI agent session files when Sources is empty, skipping host logs.
+	AIOnly bool `json:"ai_only" envconfig:"AI_ONLY"`
 }
 
 // batchLines bounds the lines Run takes from its followers at once to parse in parallel.
@@ -247,6 +249,9 @@ func loadSources(cfg Config) ([]Source, error) {
 	}
 	if len(cfg.Sources) > 0 {
 		return cfg.Sources, nil
+	}
+	if cfg.AIOnly {
+		return sessions(homes), nil
 	}
 	return discoverHost(), nil
 }

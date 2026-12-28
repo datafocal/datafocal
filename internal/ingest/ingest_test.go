@@ -707,3 +707,15 @@ func TestSinkProcessesPushedRecords(t *testing.T) {
 	assert.Equal(t, "ingest:node-7", got[2].Text(segment.ColHost))
 	assert.Equal(t, "http", got[2].Text("ingest"))
 }
+
+// AIOnly discovers only AI agent session files, skipping host log roots and commands.
+func TestLoadSourcesAIOnly(t *testing.T) {
+	got, err := loadSources(Config{AIOnly: true})
+	require.NoError(t, err)
+	want := sessions(homes)
+	assert.Equal(t, want, got)
+	for _, src := range got {
+		assert.Empty(t, src.Kind)
+		assert.Empty(t, src.Command)
+	}
+}
