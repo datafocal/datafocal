@@ -94,12 +94,18 @@ func (b *builder) Build(ctx context.Context) error {
 	}
 
 	floor := b.absorbFloor(descs)
-	descs = retainedDescriptors(descs, b.cfg, floor)
+	coarseFloor := b.coarseAbsorbFloor(descs)
+	coarseDescs, fineDescs := partitionDescriptors(descs, b.cfg, coarseFloor, floor)
 
-	descs = slices.DeleteFunc(descs, func(d segment.Descriptor) bool { return b.store.HasAdded(d.ID) })
 	var errs []error
-	reads := b.readFooters(ctx, descs)
-	for i, d := range descs {
+	coarseDescs = slices.DeleteFunc(coarseDescs, func(d segment.Descriptor) bool { return b.store.hasAddedCoarse(d.ID) })
+	if err := b.absorbCoarse(ctx, coarseDescs, &decoded); err != nil {
+		errs = append(errs, err)
+	}
+
+	fineDescs = slices.DeleteFunc(fineDescs, func(d segment.Descriptor) bool { return b.store.HasAdded(d.ID) })
+	reads := b.readFooters(ctx, fineDescs)
+	for i, d := range fineDescs {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("builder sync: %w", err)
 		}
@@ -121,13 +127,55 @@ func (b *builder) Build(ctx context.Context) error {
 
 	// Coverage before the epoch, so no read can find the store warm at an epoch and
 	// then be told it covers nothing.
+	b.store.SetCoarseCompleteFrom(time.UnixMilli(coarseFloor).UTC())
 	b.store.SetCompleteFrom(time.UnixMilli(floor).UTC())
 	b.store.MarkSynced(version)
-	if len(descs) > 0 {
-		slog.Default().Info("built summary", "segments", len(descs), "catalog_version", version, "duration_ms", float64(time.Since(start).Microseconds())/1000,
+	if len(fineDescs)+len(coarseDescs) > 0 {
+		slog.Default().Info("built summary", "segments", len(fineDescs), "coarse_segments", len(coarseDescs), "catalog_version", version, "duration_ms", float64(time.Since(start).Microseconds())/1000,
 			"footers_decoded", decoded, "heap_bytes", heapInUse(), "value_series_evicted", b.store.valueSeriesEvicted())
 	}
 	return nil
+}
+
+// absorbCoarse folds descriptors older than the fine window into the coarse 1h table,
+// answering single-pattern hourly segments from descriptors alone with zero footer GETs.
+func (b *builder) absorbCoarse(ctx context.Context, descs []segment.Descriptor, decoded *int) error {
+	var needRead []segment.Descriptor
+	for _, d := range descs {
+		if len(d.PatternIDs) == 1 && d.Stream.Service != "" && !spansBins(d, b.cfg.CoarseBinWidth) {
+			if err := b.store.AddCoarse(d, segment.Footer{}, Rollup{}); err != nil {
+				return err
+			}
+			continue
+		}
+		needRead = append(needRead, d)
+	}
+	return b.absorbCoarseReads(ctx, needRead, decoded)
+}
+
+func (b *builder) absorbCoarseReads(ctx context.Context, descs []segment.Descriptor, decoded *int) error {
+	if len(descs) == 0 {
+		return nil
+	}
+	var errs []error
+	reads := b.readFooters(ctx, descs)
+	for i, d := range descs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		read := b.decodeRollup(ctx, d, <-reads(i))
+		if read.decoded {
+			*decoded++
+		}
+		if read.err != nil {
+			errs = append(errs, fmt.Errorf("read coarse segment %s: %w", d.ID, read.err))
+			continue
+		}
+		if err := b.store.AddCoarse(d, read.footer, read.rollup); err != nil {
+			errs = append(errs, fmt.Errorf("coarse seal %s: %w", d.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // footerReads is how many footers a build reads at once, since a read waits on the object
@@ -233,6 +281,36 @@ func (b *builder) absorbFloor(descs []segment.Descriptor) int64 {
 	return max(newestBin-b.cfg.Retention.Milliseconds(), b.absorbFrom)
 }
 
+func (b *builder) coarseAbsorbFloor(descs []segment.Descriptor) int64 {
+	var newest int64
+	for _, d := range descs {
+		if m := d.TimeRange.Max.UnixMilli(); m > newest {
+			newest = m
+		}
+	}
+	newestBin := segment.FloorBin(newest, b.cfg.CoarseBinWidth.Milliseconds())
+	return newestBin - b.cfg.CoarseRetention.Milliseconds()
+}
+
+// partitionDescriptors splits descs sorted ascending into coarse-only [coarseFloor, fineFloor)
+// and fine [fineFloor, ∞) descriptors.
+func partitionDescriptors(descs []segment.Descriptor, cfg Config, coarseFloor, fineFloor int64) (coarse, fine []segment.Descriptor) {
+	sorted := slices.Clone(descs)
+	slices.SortFunc(sorted, func(a, b segment.Descriptor) int {
+		return cmp.Or(a.TimeRange.Min.Compare(b.TimeRange.Min), cmp.Compare(a.ID, b.ID))
+	})
+	fineWidth := cfg.BinWidth.Milliseconds()
+	coarseWidth := cfg.CoarseBinWidth.Milliseconds()
+	for _, d := range sorted {
+		if segment.FloorBin(d.TimeRange.Max.UnixMilli(), fineWidth) >= fineFloor {
+			fine = append(fine, d)
+		} else if segment.FloorBin(d.TimeRange.Max.UnixMilli(), coarseWidth) >= coarseFloor {
+			coarse = append(coarse, d)
+		}
+	}
+	return coarse, fine
+}
+
 // selector asks the catalog for the tenant's descriptors from the store's current
 // retention start onward, so a refresh does not materialize and sort a
 // descriptor for every segment the tenant has ever written on every tick.
@@ -246,30 +324,16 @@ func (b *builder) absorbFloor(descs []segment.Descriptor) int64 {
 // reads the manifest unbounded.
 func (b *builder) selector() selector.Resolved {
 	var sel selector.Resolved
-	if floor := b.store.bins.RetentionStart(); floor > 0 {
+	fineFloor := b.store.bins.RetentionStart()
+	coarseFloor := b.store.coarse.RetentionStart()
+	floor := fineFloor
+	if coarseFloor > 0 && (floor == 0 || coarseFloor < floor) {
+		floor = coarseFloor
+	}
+	if floor > 0 {
 		sel.Window.From = time.UnixMilli(floor).UTC()
 	}
 	return sel
-}
-
-// retainedDescriptors returns descs sorted ascending by (TimeRange.Min, ID) with
-// those landing below floor dropped, floor being a bin start from absorbFloor. A
-// descriptor is read here if and only if the store would keep what it contributes.
-func retainedDescriptors(descs []segment.Descriptor, cfg Config, floor int64) []segment.Descriptor {
-	// Clone: descs belongs to the caller's catalog read, and sorting it in place
-	// would reorder a slice the catalog may hand out again.
-	descs = slices.Clone(descs)
-	slices.SortFunc(descs, func(a, b segment.Descriptor) int {
-		if c := a.TimeRange.Min.Compare(b.TimeRange.Min); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-
-	width := cfg.BinWidth.Milliseconds()
-	return slices.DeleteFunc(descs, func(d segment.Descriptor) bool {
-		return segment.FloorBin(d.TimeRange.Max.UnixMilli(), width) < floor
-	})
 }
 
 // heapInUse is the bytes of heap objects, live or not yet swept.

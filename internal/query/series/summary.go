@@ -25,6 +25,10 @@ func (r reader) fromSummary(req Request) (Result, bool) {
 	case KindCount, KindRate:
 		return summaryRows(store, service, req)
 	case KindQuantile, KindDistinct:
+		// Sketches live only in the fine tier, not the coarse multi-day count tier.
+		if !store.CompleteFrom(req.Bins.From.UnixMilli()) {
+			return Result{}, false
+		}
 		// The sketch measures are approximate whatever path answers them, so a
 		// sketch point merged across the bins it touches needs no separate flag.
 		values, ok := summarySketches(store, service, req)

@@ -321,7 +321,7 @@ func TestRequestLogCarriesTheOutcome(t *testing.T) {
 		"level": "ERROR", "method": "POST", "path": "/v1/boom", "status": float64(500),
 		"gets": float64(0), "bytes_read": float64(0), "footers_decoded": float64(0), "segments": float64(0),
 		"error_code": query.ErrCodeInternal, "error": "unexpected storage failure",
-		"cache": "off", "chunks_hit": float64(0), "chunks_shared": float64(0), "chunks_read": float64(0),
+		"cache": "off", "chunks_hit": float64(0), "chunks_shared": float64(0), "chunks_read": float64(0), "agg_segments": float64(0),
 	}
 	assert.Equal(t, want, event)
 }

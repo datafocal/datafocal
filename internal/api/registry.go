@@ -268,7 +268,7 @@ func (o *outcome) attrs() []any {
 		attrs = append(attrs, "cache_reason", o.cacheReason)
 	}
 	attrs = append(attrs, "chunks_hit", o.call.ChunksHit.Load(), "chunks_shared", o.call.ChunksShared.Load(),
-		"chunks_read", o.call.ChunksRead.Load())
+		"chunks_read", o.call.ChunksRead.Load(), "agg_segments", o.call.AggSegments.Load())
 	if o.failure != nil {
 		attrs = append(attrs, "error_code", o.failure.Code, "error", o.failure.Message)
 	}

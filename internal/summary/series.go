@@ -64,6 +64,12 @@ type Config struct {
 
 	// Topology holds the hourly topology graph sub-config.
 	Topology topology.Config
+
+	// CoarseBinWidth is the bin width of the multi-day count table (default 1h).
+	CoarseBinWidth time.Duration
+
+	// CoarseRetention is how far back the multi-day count table retains hourly counts (default 30d).
+	CoarseRetention time.Duration
 }
 
 const (
@@ -72,6 +78,12 @@ const (
 
 	// DefaultRetention bounds a default-width series at 5760 bins.
 	DefaultRetention = 24 * time.Hour
+
+	// DefaultCoarseBinWidth is the multi-day count table's granularity.
+	DefaultCoarseBinWidth = time.Hour
+
+	// DefaultCoarseRetention keeps 30 days of hourly counts (720 bins per series).
+	DefaultCoarseRetention = 30 * 24 * time.Hour
 
 	// DefaultMaxValueSeries is how many value series a store keeps by default, each holding
 	// at most a point per retained bin.
@@ -87,6 +99,7 @@ const (
 )
 
 func (c Config) withDefaults() Config {
+	explicitWindow := c.Retention > 0 || c.LoadWindow > 0
 	if c.BinWidth <= 0 {
 		c.BinWidth = DefaultBinWidth
 	}
@@ -104,6 +117,19 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxColumnValues <= 0 {
 		c.MaxColumnValues = DefaultMaxColumnValues
+	}
+	if c.CoarseBinWidth <= 0 {
+		c.CoarseBinWidth = DefaultCoarseBinWidth
+	}
+	if c.CoarseRetention <= 0 {
+		if explicitWindow {
+			c.CoarseRetention = c.LoadWindow
+		} else {
+			c.CoarseRetention = DefaultCoarseRetention
+		}
+	}
+	if c.CoarseRetention < c.Retention && !explicitWindow {
+		c.CoarseRetention = c.Retention
 	}
 	// Sorted and deduped so every merge walks the columns in one order, and
 	// copied so a later mutation of the caller's slice cannot change which
@@ -129,6 +155,8 @@ func (c Config) Validate() error {
 		{"retention", c.Retention},
 		{"prewarm", c.LoadWindow},
 		{"refresh interval", c.RefreshInterval},
+		{"coarse bin width", c.CoarseBinWidth},
+		{"coarse retention", c.CoarseRetention},
 	} {
 		if span.value < 0 {
 			errs = append(errs, fmt.Errorf("summary: %s %s must be positive", span.name, span.value))
@@ -217,6 +245,44 @@ func NewBinTable(cfg Config) *BinTable {
 
 // BinWidth is the width of one point.
 func (c *BinTable) BinWidth() time.Duration { return c.cfg.BinWidth }
+
+// mergeCoarse folds a segment's pattern counts into c's coarse bins without sketches,
+// using r.Counts when present, footer counts when available, or a single-pattern descriptor.
+func (c *BinTable) mergeCoarse(desc segment.Descriptor, footer segment.Footer, r Rollup) error {
+	width := c.cfg.BinWidth.Milliseconds()
+	if len(r.Counts) > 0 {
+		var newest int64
+		for k, lines := range r.Counts {
+			b := segment.FloorBin(k.Bin, width)
+			c.counts[CountKey{PatternID: k.PatternID, Service: k.Service, Bin: b}] += lines
+			if b > newest {
+				newest = b
+			}
+		}
+		c.advance(newest)
+		return nil
+	}
+	if len(footer.Services()) > 0 {
+		_, err := c.merge(desc, footer, Rollup{})
+		return err
+	}
+	if len(desc.PatternIDs) == 1 && desc.Stream.Service != "" && !spansBins(desc, c.cfg.BinWidth) {
+		b := segment.FloorBin(desc.TimeRange.Min.UnixMilli(), width)
+		c.counts[CountKey{PatternID: desc.PatternIDs[0], Service: desc.Stream.Service, Bin: b}] += int64(desc.Rows)
+		c.advance(b)
+	}
+	return nil
+}
+
+func (c *BinTable) advance(bin int64) {
+	if !c.seen || bin > c.newestBin {
+		c.newestBin, c.seen = bin, true
+	}
+	if retentionStart := c.retentionStart(); retentionStart > c.evictedTo || bin < retentionStart {
+		c.evict(retentionStart)
+		c.evictedTo = retentionStart
+	}
+}
 
 // MergeFooter merges one sealed segment's footer into every point its time range
 // overlaps, and returns the per-pattern line counts it derived; a segment spanning

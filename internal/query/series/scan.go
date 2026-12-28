@@ -273,15 +273,22 @@ type measure interface {
 	result() Result
 }
 
-// scanRows folds the rows of descs into m by (key, bin), reading columns beside ts and
-// the group_by column.
+// scanRows folds the rows of descs into m by (key, bin), answering from .agg partials
+// where eligible before scanning remaining segments' rows.
 func (r reader) scanRows(ctx context.Context, descs []segment.Descriptor, req Request, m measure, columns ...string) (query.Cost, error) {
-	p, q, err := r.planRows(ctx, descs, req, m, columns...)
+	rem, aggCost, err := r.consumeAgg(ctx, descs, req, m)
 	if err != nil {
-		return query.Cost{}, err
+		return aggCost, err
+	}
+	if len(rem) == 0 {
+		return aggCost, nil
+	}
+	p, q, err := r.planRows(ctx, rem, req, m, columns...)
+	if err != nil {
+		return aggCost, err
 	}
 	cost, err := r.fold(ctx, p, q, m)
-	return addCost(p.Cost, cost), err
+	return addCost(addCost(aggCost, p.Cost), cost), err
 }
 
 // fold passes every row of p that q matches to m, stopping at the first error.

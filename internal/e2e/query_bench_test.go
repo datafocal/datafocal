@@ -125,6 +125,9 @@ func benchArchetypes(b *testing.B, store storage.Store, archetypes []Archetype, 
 					if !allowRefusal {
 						require.NoErrorf(b, err, "%s refused", a.Tool)
 					}
+					if refused == 0 {
+						b.Logf("refused: %v", err)
+					}
 					refused = 1
 					continue
 				}

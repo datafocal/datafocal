@@ -217,6 +217,9 @@ func (c compactor) merge(ctx context.Context, inputs []segment.Descriptor, tier 
 	if merged.Rollup, merged.RollupFilters, err = c.putRollup(ctx, merged, body, filtered); err != nil {
 		return -1, fmt.Errorf("compact: rollup %s: %w", merged.ID, err)
 	}
+	if merged.Agg, err = c.putAgg(ctx, tier, merged, body); err != nil {
+		return -1, fmt.Errorf("compact: agg %s: %w", merged.ID, err)
+	}
 	if err := c.cat.Append(ctx, merged); err != nil {
 		return -1, fmt.Errorf("compact: commit %s: %w", merged.ID, err)
 	}
@@ -328,6 +331,34 @@ func (c compactor) putRollup(ctx context.Context, merged segment.Descriptor, bod
 		return rollup, filters, err
 	}
 	return rollup, filters, c.store.Put(ctx, rollup.Key, encoded)
+}
+
+// putAgg writes per-minute partial aggregates beside a merged hour segment, skipping
+// high-cardinality hours where groups exceed rows/4.
+func (c compactor) putAgg(ctx context.Context, tier segment.Tier, merged segment.Descriptor, body []byte) (segment.ObjectLocation, error) {
+	if tier != segment.TierHour {
+		return segment.ObjectLocation{}, nil
+	}
+	rd := bodyReader(body)
+	records, footer, _, err := rd.Records(ctx, merged.Object)
+	if err != nil {
+		return segment.ObjectLocation{}, err
+	}
+	partials := segment.BuildAgg(records, footer)
+	if partials == nil {
+		slog.Default().Info("merged segment agg", "segment", merged.ID, "agg_skipped", "groups")
+		return segment.ObjectLocation{}, nil
+	}
+	encoded, err := partials.Encode()
+	if err != nil {
+		return segment.ObjectLocation{}, err
+	}
+	key := strings.TrimSuffix(merged.Object.Key, ".seg") + ".agg"
+	if err := c.store.Put(ctx, key, encoded); err != nil {
+		return segment.ObjectLocation{}, err
+	}
+	slog.Default().Info("merged segment agg", "segment", merged.ID, "agg_groups", len(partials.Groups), "agg_bytes", len(encoded))
+	return segment.ObjectLocation{Key: key}, nil
 }
 
 // putFilters writes at key the membership filters of body, whose footer is footer, with a filter
