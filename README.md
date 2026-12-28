@@ -1,83 +1,64 @@
 # DataFocal
 
-Open-source observability that starts with AI. DataFocal reads the logs your AI agents,
-services and machines already write, learns what normal looks like, and shows you what
-changed, why, and the runs and events behind it.
+Open-source observability built directly on object storage—combining logs, distributed tracing, guided drill-down, and AI coding agent observability in one lightweight Go engine.
 
-- **Collectors index at the edge.** Each collector writes self-indexed, immutable segments
-  straight to object storage (S3, GCS, Azure Blob, R2, MinIO). There is no central ingest
-  tier and no database to run.
-- **Queries prune instead of scanning.** Every segment carries a footer of summaries, so most
-  questions are answered from footers without reading rows.
-- **Built for agents and people.** The same typed tools power the web UI and an MCP server,
-  so Claude Code, Codex or any MCP client can ask what is running, what changed and why.
-- **AI view.** Spend, context, cache, tools and outcomes for Claude Code, Codex, Antigravity,
-  Gemini CLI, Copilot CLI, LLM gateways and OpenTelemetry GenAI traces.
+[DataFocal Cloud (Free Starter)](https://datafocal.ai) · [Docs](https://datafocal.ai/docs/) · [How it works](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-[How it works](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+## Why DataFocal
+
+- **Real drill-down instead of raw text grep.** Start from an overview, anomaly, or error spike and drill straight down into the affected service, clustered log pattern, Kubernetes pod restart/OOM, or exact raw lines—with built-in spike explanation, correlation, and root-cause walks.
+- **Unified distributed tracing and logs.** Traces, spans, service graphs, and trace shapes live in the same object-storage segments as your logs and correlate by trace/span ID—no separate Jaeger or Tempo backend to run.
+- **Cost efficiency by architecture.** Collectors parse and index at the edge and write immutable, self-indexed segments straight to S3, R2, GCS, Azure Blob, or MinIO. Queries prune using segment footers instead of scanning raw blocks. With no Elasticsearch, ClickHouse, or Loki cluster and no central ingest tier, you don't pay per-GB ingest fees or have to drop logs to control your bill.
+- **Native observability across AI coding agents.** Passively normalizes local transcripts from Claude Code, Codex, Copilot CLI, Antigravity, and Gemini CLI (plus LLM gateways and OTel GenAI traces) with no proxy or SDK. See what is filling the context window, when memory or compaction events bust prompt caching, which sessions spiral into retry loops, and how agents and models benchmark on your own repos.
+- **Built for both humans and MCP agents.** The same typed diagnostic tools power the web UI and `/mcp`, so your coding agent can drill into production traces and logs—or its own session history—without copy-pasting stack traces.
+
+## DataFocal Cloud
+
+If you don't want to run MinIO, Kubernetes, or a querier yourself, [DataFocal Cloud](https://datafocal.ai) hosts the querier, compactor, auth, and MCP endpoint for you. Pricing is per collector plus storage at cost—no per-GB ingest fees—with a free starter tier (no credit card), one-line installers for macOS, Linux, Windows, and Kubernetes (including an AI-only laptop mode), and hosted HTTP/OTLP ingest.
 
 ## Run on kind
 
-With docker, kind, kubectl and helm installed, `make deploy-kind` creates (or reuses) the kind
-cluster `datafocal`, builds and loads the images, and installs the Helm chart in
-[deploy/helm/datafocal](deploy/helm/datafocal), running MinIO, a collector on every node
-shipping its containers' logs, the querier, and the compactor, which every minute merges
-each complete stream-hour into one segment, and each settled five-minute window of an hour
-still open, and folds the catalog into snapshots, in the `datafocal` namespace. `make undeploy-kind` removes them.
+With `docker`, `kind`, `kubectl`, and `helm` installed, `make deploy-kind` creates (or reuses) the `datafocal` kind cluster, builds and loads the images, and installs the Helm chart in [deploy/helm/datafocal](deploy/helm/datafocal) into the `datafocal` namespace. That starts MinIO, a collector DaemonSet shipping container logs, the querier, and the compactor (which merges complete stream-hours into one segment every minute and folds the catalog into snapshots). `make undeploy-kind` removes it.
 
-DataFocal deletes nothing from the bucket; set lifecycle rules instead:
-`<tenant>/raw/` and `<tenant>/window/` after a few days (an hour the compactor has not merged by then is lost),
-`<tenant>/hour/` after the tenant's retention, the same as the querier's and compactor's
-`retention` setting, `<tenant>/catalog/snapshot/` after a day, and never `<tenant>/catalog/v1/`.
+DataFocal never deletes objects from the bucket; set bucket lifecycle rules instead:
 
-Reach the querier through a port-forward:
+- `<tenant>/raw/` and `<tenant>/window/` — expire after a few days (any hour the compactor has not merged by then is lost)
+- `<tenant>/hour/` — expire after your retention period (match the querier's and compactor's `retention` setting)
+- `<tenant>/catalog/snapshot/` — expire after a day
+- `<tenant>/catalog/v1/` — never expire
 
-```
+Port-forward the querier:
+
+```sh
 kubectl --context kind-datafocal -n datafocal port-forward svc/datafocal-querier 8080:8080
 ```
 
-An MCP client then connects to `http://localhost:8080/mcp`; Claude Code and Antigravity connect with:
+The UI is at `http://localhost:8080/ui/` and the MCP endpoint is at `http://localhost:8080/mcp`:
 
-```
+```sh
 claude mcp add --transport http DataFocal http://localhost:8080/mcp
-agy mcp add DataFocal http://localhost:8080/mcp
+agy mcp add datafocal http://localhost:8080/mcp
 ```
 
-Any querier replica serves any call, and a result is cut to `mcp_result_tokens` (20,000 by
-default) so it fits the client's output limit. Ask it what is running first.
+Any querier replica can serve any call, and results are capped at `mcp_result_tokens` (20,000 by default) so they fit inside an agent's context budget.
 
-## Run locally
+## Run locally (Linux)
 
-On Linux with systemd and docker, `make install-local` builds the collector, querier and
-compactor into `~/.local/bin` and runs them as systemd user services over a MinIO container
-on localhost:9000. The collector follows this machine's journal and every Claude Code,
-Codex and Antigravity transcript under `~/.claude`, `~/.codex`, `~/.gemini/antigravity` and
-`~/.gemini/antigravity-cli`, and a cAdvisor container samples the host
-and each docker container into the journal for the Resources view. With `CLAUDE_QUOTA=1` it also
-sets Claude Code's status line, unless you set one, to one that logs the account's quota for
-the AI view's Quota tab. The UI is at http://localhost:8080/ui/ and MCP at http://localhost:8080/mcp.
+On Linux with systemd and Docker, `make install-local` builds `collector`, `querier`, and `compactor` into `~/.local/bin` and runs them as systemd user services backed by a local MinIO container on `localhost:9000`. The collector follows the system journal and local coding agent transcripts under `~/.claude`, `~/.codex`, `~/.copilot`, `~/.gemini/antigravity`, and `~/.gemini/antigravity-cli`, while a cAdvisor container samples host and container stats for the Resources view. Setting `CLAUDE_QUOTA=1` also configures Claude Code's status line (if unset) to log account quota for the AI view's Quota tab.
 
-To collect this machine's logs alongside a kind cluster's instead, run
-`make install-local-kind`. This deploys the checkout to the cluster as `make deploy-kind`
-does, then runs only the collector here, writing to the cluster's MinIO, so the cluster's
-one compactor and querier serve both. Run it again after pulling to update both. Reach the querier
-through the port-forward above. Running either install switches from the other. Here the
-kind nodes are docker containers, which the Resources view leaves out, as the cluster's own
-cAdvisor counts their pods.
+To collect your local machine's logs alongside a kind cluster instead, run `make install-local-kind`. It deploys the checkout to kind like `make deploy-kind`, then runs only the collector locally pointing at the cluster's MinIO so one compactor and querier serve both.
 
-`make uninstall-local` removes the services and containers. It keeps the `datafocal-minio`
-volume and the collector's offsets in `~/.local/state/datafocal`. User services stop when you
-log out unless `loginctl enable-linger` is set. Reading the system journal needs membership in
-`systemd-journal`, `wheel` or `adm`.
+`make uninstall-local` removes the services and containers while keeping the `datafocal-minio` volume and offsets in `~/.local/state/datafocal`. User services stop on logout unless `loginctl enable-linger` is set, and reading the system journal requires membership in `systemd-journal`, `wheel`, or `adm`.
 
 ## Develop
 
-`make check` is the pre-merge gate (format, vet, lint, semgrep, race tests),
-`make test` runs the tests, and `make web-check` the frontend gate. `make seed` generates a
-demo corpus under `./.localdata` and `make serve` runs the querier over it. See
-[CONTRIBUTING.md](CONTRIBUTING.md) and [docs/STYLE.md](docs/STYLE.md).
+- `make check` — pre-merge gate (format, vet, lint, semgrep, race tests)
+- `make test` — Go test suite
+- `make web-check` — frontend checks
+- `make seed` / `make serve` — generate a demo corpus in `./.localdata` and run the querier over it
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/STYLE.md](docs/STYLE.md).
 
 ## License
 
-[Apache License 2.0](LICENSE). Test fixtures under `internal/e2e/testdata/ai` carry their
-own upstream licences; see the README there.
+[Apache License 2.0](LICENSE). Test fixtures under `internal/e2e/testdata/ai` carry their own upstream licenses; see the README there.
