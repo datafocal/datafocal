@@ -309,9 +309,6 @@ func (r reader) fold(ctx context.Context, p plan.Plan, q scan.Query, m measure) 
 // descriptors, and plans the rest with the query that reads its rows.
 func (r reader) planRows(ctx context.Context, descs []segment.Descriptor, req Request, m measure,
 	columns ...string) (plan.Plan, scan.Query, error) {
-	if err := req.Bound.Check(descs, "aggregate: "+req.Measure.Kind.label()); err != nil {
-		return plan.Plan{}, scan.Query{}, err
-	}
 	column := groupByColumn(req.GroupBy)
 	q := scan.Query{
 		Window:  req.Window,
@@ -327,6 +324,14 @@ func (r reader) planRows(ctx context.Context, descs []segment.Descriptor, req Re
 	byFooter, footers := m.(footerCounter)
 	if NeedsGroupScan(descs, req.GroupBy) {
 		q.Require, counts = required(req, column), false
+	}
+	// Drop descriptors that cannot carry a required non-derived column before checking
+	// scan bounds or reading footers.
+	if len(q.Require) > 0 {
+		descs = descriptorsCarrying(descs, q.Require, r.planner.Derived())
+	}
+	if err := req.Bound.Check(descs, "aggregate: "+req.Measure.Kind.label()); err != nil {
+		return plan.Plan{}, scan.Query{}, err
 	}
 	rest := make([]segment.Descriptor, 0, len(descs))
 	for _, d := range descs {
@@ -356,6 +361,34 @@ func required(req Request, column string) []string {
 		return nil
 	}
 	return []string{column}
+}
+
+// descriptorsCarrying drops descriptors whose zone maps are populated yet omit any
+// required non-derived column, since no row in those segments can hold it.
+func descriptorsCarrying(descs []segment.Descriptor, req []string, derived plan.Derived) []segment.Descriptor {
+	kept := make([]segment.Descriptor, 0, len(descs))
+	for _, d := range descs {
+		if len(d.ZoneMaps) == 0 || carriesAll(d, req, derived) {
+			kept = append(kept, d)
+		}
+	}
+	return kept
+}
+
+func carriesAll(d segment.Descriptor, cols []string, derived plan.Derived) bool {
+	for _, c := range cols {
+		if c == "" || c == Total || derived.Has(c) {
+			continue
+		}
+		if _, inZM := d.ZoneMaps[c]; inZM {
+			continue
+		}
+		if _, inLabels := d.Stream.Labels[c]; inLabels {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // footerCounter is a measure that can count some planned segments off their footers.

@@ -230,7 +230,7 @@ func seedStream(ctx context.Context, store storage.Store, cat catalog.Catalog, p
 	// A segment per bin per stream, which an age cut would split, so age is off as size and
 	// rows are below.
 	cfg.FlushAlignment = cmp.Or(s.segmentWidth, summary.DefaultBinWidth)
-	cfg.FlushInterval = 1 << 40
+	cfg.FlushInterval = 1 << 60
 	cfg.FlushBytes = 1 << 40 // effectively disable size-based flush
 	cfg.MaxRows = 1 << 30    // effectively disable row-count flush
 

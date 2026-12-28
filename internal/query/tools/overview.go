@@ -187,8 +187,13 @@ func (o *overviewer) each(ctx context.Context, column string, where []selector.P
 // count is the window's lines grouped by column over bins.
 func (o *overviewer) count(ctx context.Context, column, bins string, where ...selector.Predicate) ([]Series, error) {
 	env, err := o.t.Aggregate(ctx, AggregateRequest{
-		Selector: selector.Selector{Time: o.time, Where: slices.Concat(o.where, where)},
-		Measure:  "count", GroupBy: column, Bins: bins, Limit: overviewGroups, Snapshot: o.meta.Snapshot,
+		Selector:        selector.Selector{Time: o.time, Where: slices.Concat(o.where, where)},
+		Measure:         "count",
+		GroupBy:         column,
+		Bins:            bins,
+		Limit:           overviewGroups,
+		Snapshot:        o.meta.Snapshot,
+		MaxScanSegments: -1,
 	})
 	if err != nil {
 		return nil, err
