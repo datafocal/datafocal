@@ -50,6 +50,8 @@ type Reader interface {
 	Rollup(ctx context.Context, loc ObjectLocation) ([]byte, Cost, error)
 	// Filters reads a merged segment's filters object, each filtered column's membership filter.
 	Filters(ctx context.Context, loc ObjectLocation) (map[string]*sketch.XorFilter, Cost, error)
+	// Agg reads and decodes a merged hour's per-minute partial aggregates.
+	Agg(ctx context.Context, loc ObjectLocation) (*AggPartials, Cost, error)
 }
 
 type storeReader struct {
@@ -205,6 +207,15 @@ func (r storeReader) Filters(ctx context.Context, loc ObjectLocation) (map[strin
 		return nil, cost, fmt.Errorf("segment: decode filters: %w", err)
 	}
 	return filters, cost, nil
+}
+
+func (r storeReader) Agg(ctx context.Context, loc ObjectLocation) (*AggPartials, Cost, error) {
+	body, cost, err := r.whole(ctx, loc, "agg")
+	if err != nil {
+		return nil, cost, err
+	}
+	agg, err := DecodeAgg(body)
+	return agg, cost, err
 }
 
 // whole reads the object at loc in one GET, naming it what in an error.

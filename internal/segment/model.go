@@ -79,6 +79,8 @@ type Descriptor struct {
 	// RollupFilters locates a merged segment's membership filters, which the compactor writes
 	// beside its rollup.
 	RollupFilters ObjectLocation `json:"rollup_filters,omitzero"`
+	// Agg locates a merged hour's per-minute partial aggregates, written beside its rollup.
+	Agg ObjectLocation `json:"agg,omitzero"`
 }
 
 type ObjectLocation struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/datafocal/datafocal/internal/catalog"
+	"github.com/datafocal/datafocal/internal/query"
 	"github.com/datafocal/datafocal/internal/segment"
 	"github.com/datafocal/datafocal/internal/selector"
 	"github.com/datafocal/datafocal/internal/summary"
@@ -17,6 +18,7 @@ type Fake struct {
 	PruneFn    func(v catalog.Version, sel selector.Resolved) (Plan, error)
 	SummaryFn  func(v catalog.Version) summary.Store
 	DerivedFn  func() Derived
+	AggFn      func(loc segment.ObjectLocation) (*segment.AggPartials, query.Cost, error)
 }
 
 var _ Planner = Fake{}
@@ -54,4 +56,11 @@ func (f Fake) Derived() Derived {
 		return Derived{}
 	}
 	return f.DerivedFn()
+}
+
+func (f Fake) Agg(_ context.Context, loc segment.ObjectLocation) (*segment.AggPartials, query.Cost, error) {
+	if f.AggFn == nil {
+		return nil, query.Cost{}, nil
+	}
+	return f.AggFn(loc)
 }

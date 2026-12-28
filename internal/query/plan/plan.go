@@ -30,6 +30,8 @@ type Planner interface {
 	Summary(v catalog.Version) summary.Store
 	// Derived is the derived columns every tool reads as if stored.
 	Derived() Derived
+	// Agg reads a merged hour's per-minute partial aggregates.
+	Agg(ctx context.Context, loc segment.ObjectLocation) (*segment.AggPartials, query.Cost, error)
 }
 
 // Deps is what a Planner reads through.
@@ -138,6 +140,11 @@ func (p planner) Prune(ctx context.Context, v catalog.Version, sel selector.Reso
 }
 
 func (p planner) Derived() Derived { return p.deps.Derived }
+
+func (p planner) Agg(ctx context.Context, loc segment.ObjectLocation) (*segment.AggPartials, query.Cost, error) {
+	agg, cost, err := p.deps.Reader.Agg(ctx, loc)
+	return agg, query.Cost{GETs: cost.GETs, BytesRead: cost.Bytes}, err
+}
 
 func (p planner) Summary(v catalog.Version) summary.Store {
 	if p.deps.Summary == nil || p.deps.Summary.CatalogVersion() != v {

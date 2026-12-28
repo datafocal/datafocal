@@ -51,6 +51,7 @@ func NewStore(cfg Config, v catalog.Version, completeFrom time.Time, segs ...Seg
 			return nil, fmt.Errorf("add %s: %w", seg.Descriptor.ID, err)
 		}
 	}
+	s.SetCoarseCompleteFrom(completeFrom)
 	s.SetCompleteFrom(completeFrom)
 	s.MarkSynced(v)
 	return s, nil
@@ -62,28 +63,35 @@ type store struct {
 	mu       sync.RWMutex
 	cfg      Config
 	bins     *BinTable
+	coarse   *BinTable
 	seen     *SeenIndex
 	values   *valueTable
 	topology topology.Graph
 	added    map[string]int64 // descriptor ID -> newest bin it touched
+	coarseID map[string]int64 // descriptor ID -> newest coarse bin it touched
 	// epoch is the catalog epoch this store's content fully reflects — see
 	// MarkSynced and CatalogVersion.
 	epoch catalog.Version
 	// completeFrom is the oldest bin the store's content is complete from, and
 	// completeSet whether anything has claimed one (see SetCompleteFrom).
-	completeFrom int64
-	completeSet  bool
+	completeFrom       int64
+	completeSet        bool
+	coarseCompleteFrom int64
+	coarseCompleteSet  bool
 }
 
 func newStore(cfg Config) *store {
 	cfg = cfg.withDefaults()
+	coarseCfg := Config{BinWidth: cfg.CoarseBinWidth, Retention: cfg.CoarseRetention}
 	return &store{
 		cfg:      cfg,
 		bins:     NewBinTable(cfg),
+		coarse:   NewBinTable(coarseCfg),
 		seen:     NewSeenIndex(),
 		values:   newValueTable(cfg.MaxValueSeries, cfg.MaxColumnValues),
 		topology: topology.New(cfg.Topology),
 		added:    make(map[string]int64),
+		coarseID: make(map[string]int64),
 	}
 }
 
@@ -121,8 +129,37 @@ func (s *store) Add(desc segment.Descriptor, footer segment.Footer, r Rollup) er
 	}
 
 	s.added[desc.ID] = bin
+	if err := s.addCoarseLocked(desc, footer, r); err != nil {
+		return err
+	}
 	s.evictArtifacts()
 
+	return nil
+}
+
+// AddCoarse folds desc's counts into the coarse multi-day table only, skipping fine bins,
+// value series, sketches and topology.
+func (s *store) AddCoarse(desc segment.Descriptor, footer segment.Footer, r Rollup) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addCoarseLocked(desc, footer, r)
+}
+
+func (s *store) addCoarseLocked(desc segment.Descriptor, footer segment.Footer, r Rollup) error {
+	if _, done := s.coarseID[desc.ID]; done {
+		return nil
+	}
+	if slices.ContainsFunc(desc.Supersedes, func(id string) bool { _, ok := s.coarseID[id]; return ok }) {
+		s.coarseID[desc.ID] = segment.FloorBin(desc.TimeRange.Max.UnixMilli(), s.coarse.BinWidth().Milliseconds())
+		return nil
+	}
+	if err := s.coarse.mergeCoarse(desc, footer, r); err != nil {
+		return err
+	}
+	s.coarseID[desc.ID] = segment.FloorBin(desc.TimeRange.Max.UnixMilli(), s.coarse.BinWidth().Milliseconds())
+	if floor := s.coarse.RetentionStart(); floor > 0 {
+		maps.DeleteFunc(s.coarseID, func(_ string, b int64) bool { return b < floor })
+	}
 	return nil
 }
 
@@ -166,31 +203,44 @@ func (s *store) SetCompleteFrom(from time.Time) {
 	s.completeFrom, s.completeSet = segment.FloorBin(from.UnixMilli(), s.bins.BinWidth().Milliseconds()), true
 }
 
+// SetCoarseCompleteFrom declares the coarse multi-day count table complete from from.
+func (s *store) SetCoarseCompleteFrom(from time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.coarseCompleteFrom, s.coarseCompleteSet = segment.FloorBin(from.UnixMilli(), s.coarse.BinWidth().Milliseconds()), true
+}
+
+func (s *store) coarseCompleteFromLocked(binMillis int64) bool {
+	return s.coarseCompleteSet && binMillis >= max(s.coarseCompleteFrom, s.coarse.RetentionStart())
+}
+
 // CanServe reports whether the store can answer a window of the given width
-// starting at from: the store must hold content that far back, and the series'
-// points must tile the requested bins exactly — the width a whole number of series
-// bins, the start on a series-bin boundary.
-//
-// An unaligned window leaves a series bin straddling two requested bins, and the
-// series has no sub-bin resolution to split it with. Attributing the whole point to
-// whichever side its start falls in would be a silent error at every boundary. A
-// window reaching below the complete-from floor is worse: the series holds no points
-// there and returns none, which a caller summing them reads as bins with no lines,
-// so the answer is not late but wrong. Either way the caller scans instead.
+// starting at from from either the fine table or the coarse multi-day count table.
 func (s *store) CanServe(width time.Duration, from time.Time) bool {
-	binWidth := s.bins.BinWidth().Milliseconds()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	w := width.Milliseconds()
-	if w < binWidth || w%binWidth != 0 || from.UnixMilli()%binWidth != 0 {
-		return false
+	fromMs := from.UnixMilli()
+	binWidth := s.bins.BinWidth().Milliseconds()
+	if w >= binWidth && w%binWidth == 0 && fromMs%binWidth == 0 &&
+		s.completeSet && fromMs >= max(s.completeFrom, s.bins.RetentionStart()) {
+		return true
 	}
-	return s.CompleteFrom(from.UnixMilli())
+	cbw := s.coarse.BinWidth().Milliseconds()
+	return w >= cbw && w%cbw == 0 && fromMs%cbw == 0 && s.coarseCompleteFromLocked(fromMs)
 }
 
 // CountSlice returns the series' count points for the given service filter and
-// half-open bin range [from, to).
+// half-open bin range [from, to), reading the coarse table when from precedes the fine tier.
 func (s *store) CountSlice(service string, from, to int64) []CountPoint {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.completeSet && from >= max(s.completeFrom, s.bins.RetentionStart()) {
+		return s.bins.CountSlice(service, from, to)
+	}
+	if s.coarseCompleteFromLocked(from) {
+		return s.coarse.CountSlice(service, from, to)
+	}
 	return s.bins.CountSlice(service, from, to)
 }
 
@@ -250,6 +300,12 @@ func (s *store) PatternText(patternID string) (string, bool) {
 // partial sync leaves the store at its previous epoch, so it stops matching
 // reads and every query falls to the scan path until the sync completes.
 func (s *store) MarkSynced(epoch catalog.Version) {
+	// Settle stale topology overlaps under RLock so summary readers stay unblocked
+	// and the first service_graph request after refresh does not pay settle cost.
+	s.mu.RLock()
+	s.topology.Settle()
+	s.mu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.epoch.Before(epoch) {
@@ -271,6 +327,14 @@ func (s *store) HasAdded(descriptorID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	_, ok := s.added[descriptorID]
+	return ok
+}
+
+// hasAddedCoarse reports whether the descriptor has already been folded into the coarse table.
+func (s *store) hasAddedCoarse(descriptorID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.coarseID[descriptorID]
 	return ok
 }
 

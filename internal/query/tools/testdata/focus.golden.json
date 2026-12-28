@@ -217,10 +217,10 @@
     "coverage": 1,
     "approx": false,
     "cost": {
-      "gets": 306,
-      "bytes_read": 442616,
+      "gets": 210,
+      "bytes_read": 613982,
       "footers_decoded": 80,
-      "segments": 305
+      "segments": 337
     },
     "token_estimate": 647
   }

@@ -10,6 +10,7 @@ import (
 type Call struct {
 	ReadClock                           atomic.Bool
 	ChunksHit, ChunksShared, ChunksRead atomic.Int64
+	AggSegments                         atomic.Int64
 }
 
 type callKey struct{}

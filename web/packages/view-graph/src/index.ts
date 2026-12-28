@@ -195,6 +195,10 @@ function endOf(nodes: readonly GraphNode[], id: string): { label: string; servic
     : { label: id, services: [id] };
 }
 
+// edgeEvidenceColumns is empty: the edge evidence drawer draws only timestamp, service,
+// level and message, which search_logs always returns without scanning attribute columns.
+const edgeEvidenceColumns: string[] = [];
+
 // useEdgeEvidence opens the evidence drawer on an edge once its lines are read: why it is
 // drawn, with the lines of both ends beside it.
 function useEdgeEvidence(
@@ -228,7 +232,11 @@ function useEdgeEvidence(
         computed: createElement(EdgeWhy, { e, lines, failed, onShared }),
         query: logsQuery({ services }),
       });
-    const req = { selector: { time, where: [servicesWhere(services)] }, limit: 20 };
+    const req = {
+      selector: { time, where: [servicesWhere(services)] },
+      limit: 20,
+      columns: edgeEvidenceColumns,
+    };
     client.call("search_logs", req).then(
       (env) => open(env.data.lines ?? []),
       (err: unknown) => open([], err instanceof Error ? err.message : String(err)),

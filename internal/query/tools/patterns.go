@@ -470,8 +470,12 @@ func (t toolSet) valueCounts(ctx context.Context, snap snapshot, p plan.Plan, co
 	}
 	var cost query.Cost
 	counted := valueCounter{wanted: columns, width: width, from: from, to: to, counts: map[summary.ValueKey]*uint64{}, owned: map[string]string{}}
+	bySegment := make(map[string][]plan.WorkItem, len(p.Items))
+	for _, wi := range p.Items {
+		bySegment[wi.Segment.ID] = append(bySegment[wi.Segment.ID], wi)
+	}
 	for d, footer := range p.Footers() {
-		rowCost, err := t.segmentValues(ctx, p, d, footer, counted)
+		rowCost, err := t.segmentValues(ctx, bySegment[d.ID], d, footer, counted)
 		if cost = addCost(cost, rowCost); err != nil {
 			return nil, cost, err
 		}
@@ -560,14 +564,13 @@ func holdsText(p plan.Plan, column string) bool {
 }
 
 // segmentValues counts d's value series into counted, a multi-bin one's counted from its rows
-// in p as the summary's builder counts them.
-func (t toolSet) segmentValues(ctx context.Context, p plan.Plan, d segment.Descriptor, footer segment.Footer, counted valueCounter) (query.Cost, error) {
+// in items as the summary's builder counts them.
+func (t toolSet) segmentValues(ctx context.Context, items []plan.WorkItem, d segment.Descriptor, footer segment.Footer, counted valueCounter) (query.Cost, error) {
 	wanted, width, from, to := counted.wanted, counted.width, counted.from, counted.to
 	if bin := segment.FloorBin(d.TimeRange.Min.UnixMilli(), width); bin == segment.FloorBin(d.TimeRange.Max.UnixMilli(), width) {
 		counted.addFooter(footer, bin)
 		return query.Cost{}, nil
 	}
-	items := slices.DeleteFunc(slices.Clone(p.Items), func(wi plan.WorkItem) bool { return wi.Segment.ID != d.ID })
 	columns := slices.DeleteFunc(summary.CountedColumns(footer), func(c string) bool { _, ok := wanted[c]; return !ok })
 	if len(columns) == 0 {
 		return query.Cost{}, nil

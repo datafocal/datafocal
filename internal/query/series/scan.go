@@ -273,15 +273,22 @@ type measure interface {
 	result() Result
 }
 
-// scanRows folds the rows of descs into m by (key, bin), reading columns beside ts and
-// the group_by column.
+// scanRows folds the rows of descs into m by (key, bin), answering from .agg partials
+// where eligible before scanning remaining segments' rows.
 func (r reader) scanRows(ctx context.Context, descs []segment.Descriptor, req Request, m measure, columns ...string) (query.Cost, error) {
-	p, q, err := r.planRows(ctx, descs, req, m, columns...)
+	rem, aggCost, err := r.consumeAgg(ctx, descs, req, m)
 	if err != nil {
-		return query.Cost{}, err
+		return aggCost, err
+	}
+	if len(rem) == 0 {
+		return aggCost, nil
+	}
+	p, q, err := r.planRows(ctx, rem, req, m, columns...)
+	if err != nil {
+		return aggCost, err
 	}
 	cost, err := r.fold(ctx, p, q, m)
-	return addCost(p.Cost, cost), err
+	return addCost(addCost(aggCost, p.Cost), cost), err
 }
 
 // fold passes every row of p that q matches to m, stopping at the first error.
@@ -302,9 +309,6 @@ func (r reader) fold(ctx context.Context, p plan.Plan, q scan.Query, m measure) 
 // descriptors, and plans the rest with the query that reads its rows.
 func (r reader) planRows(ctx context.Context, descs []segment.Descriptor, req Request, m measure,
 	columns ...string) (plan.Plan, scan.Query, error) {
-	if err := req.Bound.Check(descs, "aggregate: "+req.Measure.Kind.label()); err != nil {
-		return plan.Plan{}, scan.Query{}, err
-	}
 	column := groupByColumn(req.GroupBy)
 	q := scan.Query{
 		Window:  req.Window,
@@ -320,6 +324,14 @@ func (r reader) planRows(ctx context.Context, descs []segment.Descriptor, req Re
 	byFooter, footers := m.(footerCounter)
 	if NeedsGroupScan(descs, req.GroupBy) {
 		q.Require, counts = required(req, column), false
+	}
+	// Drop descriptors that cannot carry a required non-derived column before checking
+	// scan bounds or reading footers.
+	if len(q.Require) > 0 {
+		descs = descriptorsCarrying(descs, q.Require, r.planner.Derived())
+	}
+	if err := req.Bound.Check(descs, "aggregate: "+req.Measure.Kind.label()); err != nil {
+		return plan.Plan{}, scan.Query{}, err
 	}
 	rest := make([]segment.Descriptor, 0, len(descs))
 	for _, d := range descs {
@@ -349,6 +361,34 @@ func required(req Request, column string) []string {
 		return nil
 	}
 	return []string{column}
+}
+
+// descriptorsCarrying drops descriptors whose zone maps are populated yet omit any
+// required non-derived column, since no row in those segments can hold it.
+func descriptorsCarrying(descs []segment.Descriptor, req []string, derived plan.Derived) []segment.Descriptor {
+	kept := make([]segment.Descriptor, 0, len(descs))
+	for _, d := range descs {
+		if len(d.ZoneMaps) == 0 || carriesAll(d, req, derived) {
+			kept = append(kept, d)
+		}
+	}
+	return kept
+}
+
+func carriesAll(d segment.Descriptor, cols []string, derived plan.Derived) bool {
+	for _, c := range cols {
+		if c == "" || c == Total || derived.Has(c) {
+			continue
+		}
+		if _, inZM := d.ZoneMaps[c]; inZM {
+			continue
+		}
+		if _, inLabels := d.Stream.Labels[c]; inLabels {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // footerCounter is a measure that can count some planned segments off their footers.

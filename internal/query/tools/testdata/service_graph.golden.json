@@ -193,7 +193,7 @@
       "gets": 837,
       "bytes_read": 263719,
       "footers_decoded": 370,
-      "segments": 5120
+      "segments": 4878
     },
     "token_estimate": 516
   }

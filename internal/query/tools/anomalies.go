@@ -324,24 +324,58 @@ func valueAnomalies(counts summary.ValueCounts, lines series.Values, bins series
 	var out []Anomaly
 	var dense []float64
 	patternLines := map[string][]float64{} // each pattern's lines by bin, which its every column reads
+	binTotals := make([]float64, len(starts))
 	for _, pc := range slices.SortedFunc(maps.Keys(byColumn), func(a, b patternColumn) int {
 		return cmp.Or(cmp.Compare(a.pattern, b.pattern), cmp.Compare(a.column, b.column))
 	}) {
 		if patternLines[pc.pattern] == nil {
 			patternLines[pc.pattern] = densifyAt(lines[pc.pattern], starts, 0)
 		}
-		var byValue map[string][]float64
-		byValue, dense = densifyValues(byColumn[pc], len(starts), dense)
-		dropUncounted(byValue, patternLines[pc.pattern])
+		pts := dropUncountedSparse(byColumn[pc], patternLines[pc.pattern], binTotals)
 		agg := byPattern[pc.pattern]
 		base := Anomaly{PatternID: pc.pattern, Pattern: agg.text, Service: dominantService(agg.byService), Column: pc.column}
-		if measure, ok := measureValues(byValue); ok {
-			out = append(out, driftAnomaly(base, measure, starts)...)
-			continue
+		if isMeasureSparse(pts) {
+			var byValue map[string][]float64
+			byValue, dense = densifyValues(pts, len(starts), dense)
+			if measure, ok := measureValues(byValue); ok {
+				out = append(out, driftAnomaly(base, measure, starts)...)
+				continue
+			}
 		}
-		out = append(out, codeAnomalies(base, byValue, starts)...)
+		out = append(out, codeAnomaliesSparse(base, pts, starts)...)
 	}
 	return out
+}
+
+// dropUncountedSparse filters out points from bins holding fewer than all of the pattern's
+// lines, keeping the representation sparse.
+func dropUncountedSparse(points []binValue, patternLines, binTotals []float64) []binValue {
+	clear(binTotals)
+	for _, p := range points {
+		binTotals[p.bin] += p.lines
+	}
+	kept := points[:0]
+	for _, p := range points {
+		if binTotals[p.bin] == patternLines[p.bin] {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}
+
+// isMeasureSparse reports whether points hold more than maxCodes distinct values, all numeric.
+func isMeasureSparse(points []binValue) bool {
+	seen := map[string]struct{}{}
+	for _, p := range points {
+		if _, ok := seen[p.value]; ok {
+			continue
+		}
+		if _, err := strconv.ParseFloat(p.value, 64); err != nil {
+			return false
+		}
+		seen[p.value] = struct{}{}
+	}
+	return len(seen) > maxCodes
 }
 
 // binValue is one value's lines in one bin.
@@ -370,23 +404,6 @@ func densifyValues(points []binValue, n int, buf []float64) (map[string][]float6
 		byValue[p.value][p.bin] += p.lines
 	}
 	return byValue, buf
-}
-
-// dropUncounted empties each bin of byValue holding fewer than all of the pattern's lines in it,
-// as a segment holding several patterns' rows of one service leaves it.
-func dropUncounted(byValue map[string][]float64, patternLines []float64) {
-	series := slices.Collect(maps.Values(byValue)) // walked once a bin, which a map walk is slow at
-	for i, want := range patternLines {
-		var counted float64
-		for _, lines := range series {
-			counted += lines[i]
-		}
-		if counted != want {
-			for _, lines := range series {
-				lines[i] = 0
-			}
-		}
-	}
 }
 
 // measureValue is one value of a measure and its lines in each bin.
@@ -447,67 +464,136 @@ func driftAnomaly(base Anomaly, values []measureValue, starts []int64) []Anomaly
 	return []Anomaly{base}
 }
 
-// codeAnomalies reports each value of a code first seen after bins with lines and seen on after,
-// and the split of the bins where its mix diverged most from the bins before, past mixShiftThreshold.
-func codeAnomalies(base Anomaly, byValue map[string][]float64, starts []int64) []Anomaly {
-	values := slices.Sorted(maps.Keys(byValue))
-	totals := make([]float64, len(starts))
-	for _, lines := range byValue {
-		for i, n := range lines {
-			totals[i] += n
+// sparseEntry is one value's lines in a single bin, indexed by its position in values.
+type sparseEntry struct {
+	val   int
+	lines float64
+}
+
+type sparseCodeSeries struct {
+	values      []string
+	totals      []float64
+	byBin       [][]sparseEntry
+	all         []float64
+	firstBin    []int
+	firstLines  []float64
+	nonZeroBins []int
+}
+
+func buildSparseCodeSeries(points []binValue, n int) sparseCodeSeries {
+	valSet := map[string]int{}
+	for _, p := range points {
+		valSet[p.value] = 0
+	}
+	values := slices.Sorted(maps.Keys(valSet))
+	for i, v := range values {
+		valSet[v] = i
+	}
+	s := sparseCodeSeries{
+		values:      values,
+		totals:      make([]float64, n),
+		byBin:       make([][]sparseEntry, n),
+		all:         make([]float64, len(values)),
+		firstBin:    make([]int, len(values)),
+		firstLines:  make([]float64, len(values)),
+		nonZeroBins: make([]int, len(values)),
+	}
+	for i := range s.firstBin {
+		s.firstBin[i] = n
+	}
+	for _, p := range points {
+		if p.lines <= 0 {
+			continue
+		}
+		vi := valSet[p.value]
+		s.totals[p.bin] += p.lines
+		s.all[vi] += p.lines
+		s.byBin[p.bin] = append(s.byBin[p.bin], sparseEntry{val: vi, lines: p.lines})
+		if p.bin < s.firstBin[vi] {
+			s.firstBin[vi], s.firstLines[vi] = p.bin, p.lines
+		} else if p.bin == s.firstBin[vi] {
+			s.firstLines[vi] += p.lines
 		}
 	}
+	countNonZeroBins(s.byBin, s.nonZeroBins)
+	return s
+}
+
+func countNonZeroBins(byBin [][]sparseEntry, nonZero []int) {
+	seenBin := make([]int, len(nonZero))
+	for i := range seenBin {
+		seenBin[i] = -1
+	}
+	for b, entries := range byBin {
+		for _, e := range entries {
+			if seenBin[e.val] != b {
+				seenBin[e.val] = b
+				nonZero[e.val]++
+			}
+		}
+	}
+}
+
+// codeAnomaliesSparse reports each value of a code first seen after bins with lines and seen
+// on after, and the split where its mix diverged most, without densifying every value.
+func codeAnomaliesSparse(base Anomaly, points []binValue, starts []int64) []Anomaly {
+	if len(points) == 0 {
+		return nil
+	}
+	s := buildSparseCodeSeries(points, len(starts))
 	var out []Anomaly
-	for _, v := range values {
-		first := slices.IndexFunc(byValue[v], func(n float64) bool { return n > 0 })
-		if first > 0 && stats.Supported(totals[:first]) && stats.Supported(byValue[v][first:]) {
+	for i, v := range s.values {
+		first := s.firstBin[i]
+		if first > 0 && first < len(starts) && stats.Supported(s.totals[:first]) && stats.SupportedCount(s.nonZeroBins[i]) {
 			a := base
 			a.Kind, a.Value, a.At = anomalyKindNewValue, v, time.UnixMilli(starts[first]).UTC()
-			a.Observed, a.excess = byValue[v][first], sum(byValue[v])
+			a.Observed, a.excess = s.firstLines[i], s.all[i]
 			out = append(out, a)
 		}
 	}
-	best, divergence := bestSplit(totals, mixDivergence(byValue, values))
+	best, divergence := bestSplit(s.totals, mixDivergenceSparse(s.byBin, s.all))
 	if divergence < mixShiftThreshold {
 		return out
 	}
-	return append(out, mixShift(base, byValue, values, best, divergence, starts))
+	return append(out, mixShiftSparse(base, s, best, divergence, starts))
 }
 
-// mixDivergence scores a split by how far values' mix after it diverged from theirs before it,
-// for bestSplit's ascending splits: each value's lines before the split are kept as the splits
-// pass each bin, and in all, so a split's mixes are differences rather than sums.
-func mixDivergence(byValue map[string][]float64, values []string) func(split int) float64 {
-	before, all := make([]float64, len(values)), make([]float64, len(values))
-	for j, v := range values {
-		for _, n := range byValue[v] {
-			all[j] += n
-		}
-	}
+// mixDivergenceSparse scores ascending splits by walking only non-zero entries in each bin.
+func mixDivergenceSparse(byBin [][]sparseEntry, all []float64) func(split int) float64 {
+	before := make([]float64, len(all))
+	after, prior := make([]int64, len(all)), make([]int64, len(all))
 	passed := 0
-	after, prior := make([]int64, len(values)), make([]int64, len(values))
 	return func(split int) float64 {
 		for ; passed < split; passed++ {
-			for j, v := range values {
-				before[j] += byValue[v][passed]
+			for _, e := range byBin[passed] {
+				before[e.val] += e.lines
 			}
 		}
-		for j := range values {
+		for j := range all {
 			after[j], prior[j] = int64(all[j]-before[j]), int64(before[j])
 		}
 		return stats.AlignedDivergence(after, prior)
 	}
 }
 
-// mixShift is the mix shift at split, naming the value whose lines rose most over its share before.
-func mixShift(base Anomaly, byValue map[string][]float64, values []string, split int, divergence float64, starts []int64) Anomaly {
-	before, after := mix(byValue, 0, split), mix(byValue, split, len(starts))
-	beforeLines, afterLines := float64(totalOf(before)), float64(totalOf(after))
+func mixShiftSparse(base Anomaly, s sparseCodeSeries, split int, divergence float64, starts []int64) Anomaly {
+	before := make([]int64, len(s.values))
+	var beforeTotal, afterTotal int64
+	for b := range split {
+		for _, e := range s.byBin[b] {
+			before[e.val] += int64(e.lines)
+		}
+	}
+	for j, tot := range s.all {
+		beforeTotal += before[j]
+		afterTotal += int64(tot) - before[j]
+	}
 	base.Kind, base.At, base.deviation = anomalyKindMixShift, time.UnixMilli(starts[split]).UTC(), divergence
-	for _, v := range values {
-		expected := float64(before[v]) / beforeLines * afterLines
-		if excess := float64(after[v]) - expected; excess > base.excess {
-			base.Value, base.Observed, base.Expected, base.excess = v, float64(after[v]), expected, excess
+	for j, v := range s.values {
+		after := int64(s.all[j]) - before[j]
+		expected := float64(before[j]) / float64(beforeTotal) * float64(afterTotal)
+		if excess := float64(after) - expected; excess > base.excess {
+			base.Value, base.Observed, base.Expected, base.excess = v, float64(after), expected, excess
 		}
 	}
 	return base
@@ -523,15 +609,6 @@ func bestSplit(series []float64, score func(split int) float64) (best int, top f
 		}
 	}
 	return best, top
-}
-
-// mix is each value's lines in bins [from, to).
-func mix(byValue map[string][]float64, from, to int) map[string]int64 {
-	out := make(map[string]int64, len(byValue))
-	for v, lines := range byValue {
-		out[v] = int64(sum(lines[from:to]))
-	}
-	return out
 }
 
 func sum(values []float64) float64 {

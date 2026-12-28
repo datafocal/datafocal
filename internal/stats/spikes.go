@@ -46,8 +46,11 @@ func Supported(values []float64) bool {
 			bins++
 		}
 	}
-	return bins >= minSupportBins
+	return SupportedCount(bins)
 }
+
+// SupportedCount reports whether bins non-zero bins meet the support floor.
+func SupportedCount(bins int) bool { return bins >= minSupportBins }
 
 // SupportedSplits is the splits of values both of whose sides are Supported, [first, last],
 // none when first > last: a side's bins with lines only grow as it does, so they are a range.

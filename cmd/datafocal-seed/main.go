@@ -40,7 +40,7 @@ import (
 
 func main() {
 	out := flag.String("out", "./.localdata", "output directory for segment objects and the catalog manifest")
-	scenario := flag.String("scenario", "all", "which scenario to seed: incident | healthy | all | factory")
+	scenario := flag.String("scenario", "all", "which scenario to seed: incident | healthy | all | wide | access | factory | wide-values | wide-enums | agent-host | many-services | multi-day")
 	logs := flag.String("logs", "", "write the scenario as JSON-lines log files under this directory instead of a corpus")
 	copies := flag.Int("copies", 1, "with --logs, how many hour-apart copies of the scenario to write")
 	flag.Parse()

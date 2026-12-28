@@ -17,6 +17,7 @@ type Fake struct {
 	GroupFn      func(loc ObjectLocation, footer Footer, rowGroup int) ([]Record, Cost, error)
 	RollupFn     func(loc ObjectLocation) ([]byte, Cost, error)
 	FiltersFn    func(loc ObjectLocation) (map[string]*sketch.XorFilter, Cost, error)
+	AggFn        func(loc ObjectLocation) (*AggPartials, Cost, error)
 }
 
 var _ Reader = Fake{}
@@ -68,6 +69,13 @@ func (f Fake) Filters(_ context.Context, loc ObjectLocation) (map[string]*sketch
 		return nil, Cost{}, nil
 	}
 	return f.FiltersFn(loc)
+}
+
+func (f Fake) Agg(_ context.Context, loc ObjectLocation) (*AggPartials, Cost, error) {
+	if f.AggFn == nil {
+		return nil, Cost{}, nil
+	}
+	return f.AggFn(loc)
 }
 
 // FooterWithFilters is f with a filter section on each of columns, for a test that

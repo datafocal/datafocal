@@ -171,10 +171,53 @@ func lift(s Shift) float64 {
 	return s.SliceShare / s.BaselineShare
 }
 
-// fieldCounts totals the rows of sel each of narrows picks by each field's values, all in
-// one scan of the scope however many fields there are, adding what it read to cost:
-// counts[f][n] is fields[f]'s totals over narrows[n].
+// fieldCounts totals the rows of sel each of narrows picks by each field's values, adding
+// what it read to cost: counts[f][n] is fields[f]'s totals over narrows[n]. When sel's
+// scope is footer-countable, the scope is read from footers alone and the slice predicates
+// are pushed into the scanner's selector so non-matching segments and row groups are pruned.
 func (t toolSet) fieldCounts(ctx context.Context, snap snapshot, sel selector.Resolved, narrows [][]selector.Predicate,
+	fields []string, cost *query.Cost) ([][]map[string]int64, error) {
+	if len(narrows) > 1 && footerCountableScope(sel.Where) && !footerCountableScope(narrows[len(narrows)-1]) {
+		return t.splitFieldCounts(ctx, snap, sel, narrows, fields, cost)
+	}
+	return t.scanFieldCounts(ctx, snap, sel, narrows, fields, cost)
+}
+
+// footerCountableScope reports whether every scope predicate is settled by a segment's
+// per-service footer view, so the scope pass needs no row scan.
+func footerCountableScope(where []selector.Predicate) bool {
+	return !slices.ContainsFunc(where, func(p selector.Predicate) bool {
+		return p.Field != segment.ColService || p.Op != selector.OpEq
+	})
+}
+
+func (t toolSet) splitFieldCounts(ctx context.Context, snap snapshot, sel selector.Resolved, narrows [][]selector.Predicate,
+	fields []string, cost *query.Cost) ([][]map[string]int64, error) {
+	scopeCounts, err := t.scanFieldCounts(ctx, snap, sel, narrows[:1], fields, cost)
+	if err != nil {
+		return nil, err
+	}
+	// Push the broadest slice predicate into the selector so pruning and predicate-first
+	// scanning skip segments and row groups that cannot hold the slice.
+	pushed := narrows[len(narrows)-1]
+	sliceSel := sel
+	sliceSel.Where = append(slices.Clone(sel.Where), pushed...)
+	sliceNarrows := make([][]selector.Predicate, len(narrows)-1)
+	if len(narrows) == 3 {
+		sliceNarrows[0] = narrows[1]
+	}
+	sliceCounts, err := t.scanFieldCounts(ctx, snap, sliceSel, sliceNarrows, fields, cost)
+	if err != nil {
+		return nil, err
+	}
+	counts := make([][]map[string]int64, len(fields))
+	for f := range fields {
+		counts[f] = slices.Concat(scopeCounts[f], sliceCounts[f])
+	}
+	return counts, nil
+}
+
+func (t toolSet) scanFieldCounts(ctx context.Context, snap snapshot, sel selector.Resolved, narrows [][]selector.Predicate,
 	fields []string, cost *query.Cost) ([][]map[string]int64, error) {
 	req := totalsRequest(snap, sel, "", totalsGrid(t.summaryWidth(), sel.Window))
 	for _, field := range fields {

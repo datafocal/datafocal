@@ -355,6 +355,11 @@ func (c *footerCache) Rollup(ctx context.Context, loc ObjectLocation) ([]byte, C
 	return c.inner.Rollup(ctx, loc)
 }
 
+// Agg passes through to the inner reader so partial bytes are billed to the query.
+func (c *footerCache) Agg(ctx context.Context, loc ObjectLocation) (*AggPartials, Cost, error) {
+	return c.inner.Agg(ctx, loc)
+}
+
 // Filters serves a cached filters object unbilled, as Footer does a cached footer.
 func (c *footerCache) Filters(ctx context.Context, loc ObjectLocation) (map[string]*sketch.XorFilter, Cost, error) {
 	if filters, ok := c.merged.Get(loc.Key); ok {
