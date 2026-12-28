@@ -408,17 +408,22 @@ export const lineLogs = (s: Span, l: LogLine): Destination => ({
 });
 
 // scope reads the field="value" terms of an arriving where, the rest left unread.
-export const scope = (where: string): Predicate[] =>
-  [...where.matchAll(/([\w.]+)="?([^"\s]+)"?/g)].map(([, field, value]) => ({
-    field: field ?? "",
-    op: "eq",
-    value: value ?? "",
-  }));
+const scopeTerm = /^([\w.]+)="?([^"]+)"?$/;
+export const scope = (where: string): Predicate[] => {
+  const out: Predicate[] = [];
+  for (const part of where.split(/[\s,]+/)) {
+    const m = scopeTerm.exec(part);
+    if (m) {
+      out.push({ field: m[1] ?? "", op: "eq", value: m[2] ?? "" });
+    }
+  }
+  return out;
+};
 
-// searchTerm is a Logs search term: an optional "-", then a field compared with a value
-// (field:value, field>=n, field~text), a quoted phrase or a word.
-export const searchTerm: RegExp =
-  /\s*(-)?(?:([A-Za-z_][\w.-]*)(:|>=|<=|>|<|~)("[^"]*"|\S+)|("[^"]*"|\S+))/gy;
+// searchTerm matches one Logs search token: a quoted phrase or a non-whitespace token
+// (optionally carrying a quoted value such as field:"foo bar").
+export const searchTerm: RegExp = /\s*(?:"[^"]*"|[^\s"]+(?:"[^"]*")*)/gy;
+const fieldTerm = /^([A-Za-z_][\w.-]*)(:|>=|<=|>|<|~)(.+)$/;
 const unquote = (s: string) => (/^".*"$/.test(s) ? s.slice(1, -1) : s);
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -452,19 +457,35 @@ function searchPredicate(
   };
 }
 
+function parseSearchToken(raw: string): Predicate | "OR" {
+  if (raw === "OR") {
+    return "OR";
+  }
+  const not = raw.startsWith("-") && raw.length > 1 ? "-" : undefined;
+  const body = not ? raw.slice(1) : raw;
+  const fm = fieldTerm.exec(body);
+  return fm
+    ? searchPredicate(not, fm[1], fm[2], fm[3] ?? "")
+    : searchPredicate(not, undefined, undefined, body);
+}
+
 // search is the predicates a Logs plain search finds a line by, OR between two terms taking
 // either of them.
 export function search(q: string): Predicate[] {
   const out: Predicate[] = [];
   let or = false;
-  for (const [, not, field, op, value, text = ""] of q.matchAll(searchTerm)) {
-    if (text === "OR" && !not) {
+  for (const m of q.matchAll(searchTerm)) {
+    const raw = m[0].trim();
+    if (!raw) {
+      continue;
+    }
+    const parsed = parseSearchToken(raw);
+    if (parsed === "OR") {
       or = out.length > 0;
       continue;
     }
-    const p = searchPredicate(not, field, op, value ?? text);
     const prev = or ? out.pop() : undefined;
-    out.push(prev ? { any: [...(prev.any ?? [prev]), p] } : p);
+    out.push(prev ? { any: [...(prev.any ?? [prev]), parsed] } : parsed);
     or = false;
   }
   return out;
