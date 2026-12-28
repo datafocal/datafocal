@@ -76,8 +76,18 @@ func streamsFor(scenario Scenario) ([]func() stream, error) {
 		return []func() stream{genWide}, nil
 	case ScenarioAccess:
 		return []func() stream{genAccess}, nil
+	case ScenarioWideValues:
+		return wideValuesStreams(), nil
+	case ScenarioWideEnums:
+		return wideEnumsStreams(), nil
+	case ScenarioAgentHost:
+		return agentHostStreams(), nil
+	case ScenarioManyServices:
+		return manyServicesStreams(), nil
+	case ScenarioMultiDay:
+		return multiDayStreams(), nil
 	}
-	return nil, fmt.Errorf("unknown scenario %q (want incident, healthy, all, wide or access)", scenario)
+	return nil, fmt.Errorf("unknown scenario %q (want incident, healthy, all, wide, access, factory, wide-values, wide-enums, agent-host, many-services or multi-day)", scenario)
 }
 
 // buildStreams is the shared corpus-writing core used by both Build and
@@ -107,6 +117,12 @@ func buildStreams(ctx context.Context, outDir string, gens []func() stream) (Bui
 		descriptors = append(descriptors, descs...)
 	}
 	elapsed := time.Since(start)
+
+	if len(descriptors) > 100 {
+		if err := catalog.NewSnapshotter(cat, catalog.SnapshotConfig{}).Snapshot(ctx); err != nil {
+			return BuildResult{}, fmt.Errorf("snapshot catalog: %w", err)
+		}
+	}
 
 	if err := verifyCatalog(ctx, store, len(descriptors)); err != nil {
 		return BuildResult{}, err
