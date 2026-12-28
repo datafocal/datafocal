@@ -208,6 +208,8 @@ type Graph interface {
 	// Edges returns a deterministically-sorted copy of the nodes and edges that match
 	// filter, each edge weighted by the bins inside the window and no others.
 	Edges(filter Filter) View
+	// Settle refreshes stale pair overlaps off the request path.
+	Settle()
 	// Evict drops nodes, edge-bins, and correlation sketches older than retentionStart.
 	Evict(retentionStart int64)
 }
@@ -467,6 +469,13 @@ func (g *graph) Evict(retentionStart int64) {
 	maps.DeleteFunc(g.pairs, func(bin int64, _ map[string]map[string]map[segment.ValuePair]uint64) bool {
 		return bin < retentionStart
 	})
+}
+
+// Settle refreshes stale pair overlaps off the request path.
+func (g *graph) Settle() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settle()
 }
 
 func (g *graph) Edges(filter Filter) View {

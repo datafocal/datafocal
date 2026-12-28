@@ -250,6 +250,12 @@ func (s *store) PatternText(patternID string) (string, bool) {
 // partial sync leaves the store at its previous epoch, so it stops matching
 // reads and every query falls to the scan path until the sync completes.
 func (s *store) MarkSynced(epoch catalog.Version) {
+	// Settle stale topology overlaps under RLock so summary readers stay unblocked
+	// and the first service_graph request after refresh does not pay settle cost.
+	s.mu.RLock()
+	s.topology.Settle()
+	s.mu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.epoch.Before(epoch) {

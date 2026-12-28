@@ -764,14 +764,14 @@ func TestCostValueCountsReadNoData(t *testing.T) {
 	assert.Equal(t, query.Cost{GETs: 2, FootersDecoded: 2, Segments: 4}, env.Meta.Cost, "every field off the footers in one read")
 	assert.Equal(t, []tools.Shift{{Field: "region", Value: "eu", SliceShare: 0.75, BaselineShare: 0.25, SliceCount: 12, BaselineCount: 4}}, env.Data.Shifts)
 
-	// A slice on a row column the footers cannot count by reads each segment's rows once
-	// for every field, rather than once per field.
+	// A slice on a row column the footers cannot count by reads the scope from footers and
+	// pushes the slice into the scan selector so non-matching segments and rows are pruned.
 	cr, rd = readers(dir)
 	env, err = toolsOver(cr, rd, nil).ExplainSpike(context.Background(), tools.ExplainSpikeRequest{
 		Selector: selector.Selector{Time: costWindow}, Slice: []selector.Predicate{{Field: "region", Op: selector.OpEq, Value: "us"}},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, query.Cost{GETs: 6, BytesRead: 344, FootersDecoded: 2, Segments: 4}, env.Meta.Cost)
+	assert.Equal(t, query.Cost{GETs: 6, BytesRead: 446, FootersDecoded: 2, Segments: 6}, env.Meta.Cost)
 
 	// A slice no footer holds a line of, a pattern another corpus logged, counts only the scope.
 	cr, rd = readers(dir)
