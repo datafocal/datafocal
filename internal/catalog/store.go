@@ -16,12 +16,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unique"
 
 	"github.com/datafocal/datafocal/internal/query"
 	"github.com/datafocal/datafocal/internal/segment"
 	"github.com/datafocal/datafocal/internal/selector"
 	"github.com/datafocal/datafocal/internal/storage"
+	"github.com/datafocal/datafocal/internal/value"
 )
 
 // ErrSnapshotExpired is Prune's error for a version a snapshot has folded away.
@@ -56,6 +59,8 @@ type storeCatalog struct {
 	// table is the snapshot's writers versions index; bucket the oldest the next load lists.
 	table  []string
 	bucket string
+	// snapMeta caches the newest snapshot's header so Snapshot skips re-downloading it on no-op ticks.
+	snapMeta snapshotMeta
 	// cursor is the writer key the next load lists after, "" to list from bucket.
 	cursor string
 	// last is the latest commit key this catalog has seen, which an Append lists after
@@ -433,28 +438,120 @@ func (c *storeCatalog) superseded(id string, p pin) bool {
 	return slices.ContainsFunc(c.supersededBy[id], p.holds)
 }
 
-// add caches e, recording what it supersedes; callers hold c.mu.
+// add caches e, compacting its descriptor for memory and recording what it supersedes; callers hold c.mu.
 func (c *storeCatalog) add(e entry) {
+	e.Writer = intern(e.Writer)
+	e.D = compactDescriptor(e.D)
 	c.entries = append(c.entries, e)
 	for _, id := range e.D.Supersedes {
 		c.supersededBy[id] = append(c.supersededBy[id], e.origin)
 	}
 }
 
+func intern(s string) string {
+	if s == "" {
+		return ""
+	}
+	return unique.Make(s).Value()
+}
+
+// compactDescriptor bounds oversized zone-map strings from older commits and interns
+// repeated metadata strings so thousands of cached descriptors share their backing memory.
+func compactDescriptor(d segment.Descriptor) segment.Descriptor {
+	d.Stream.Service = intern(d.Stream.Service)
+	if len(d.Stream.Labels) > 0 {
+		labels := make(map[string]string, len(d.Stream.Labels))
+		for k, v := range d.Stream.Labels {
+			labels[intern(k)] = intern(v)
+		}
+		d.Stream.Labels = labels
+	}
+	for i, s := range d.Services {
+		d.Services[i] = intern(s)
+	}
+	for i, p := range d.PatternIDs {
+		d.PatternIDs[i] = intern(p)
+	}
+	if len(d.ZoneMaps) > 0 {
+		zms := make(segment.ZoneMaps, len(d.ZoneMaps))
+		for k, zm := range d.ZoneMaps {
+			zm = zm.Bounded()
+			if zm.Type.Scalar() == value.TypeString {
+				zm.Min.String = intern(zm.Min.String)
+				zm.Max.String = intern(zm.Max.String)
+			}
+			zms[intern(k)] = zm
+		}
+		d.ZoneMaps = zms
+	}
+	return d
+}
+
+// commitReads bounds concurrent commit GETs during a cold load or catch-up.
+const commitReads = 32
+
 // readCommits appends the descriptors of the commits at keys to commits.
 func (c *storeCatalog) readCommits(ctx context.Context, commits []segment.Descriptor, keys []string) ([]segment.Descriptor, error) {
-	for _, key := range keys {
-		body, err := c.store.GetSuffix(ctx, key, math.MaxInt64)
-		if err != nil {
-			return nil, fmt.Errorf("catalog: read commit: %w", err)
-		}
-		ds, err := decodeCommit(body)
-		if err != nil {
-			return nil, fmt.Errorf("catalog: parse commit %s: %w", key, err)
-		}
+	groups, err := c.readCommitGroups(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, ds := range groups {
 		commits = append(commits, ds...)
 	}
 	return commits, nil
+}
+
+// readCommitGroups reads and decodes each key's commit in order, up to commitReads at once.
+func (c *storeCatalog) readCommitGroups(ctx context.Context, keys []string) ([][]segment.Descriptor, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if len(keys) == 1 {
+		ds, err := c.readOneCommit(ctx, keys[0])
+		if err != nil {
+			return nil, err
+		}
+		return [][]segment.Descriptor{ds}, nil
+	}
+	groups, errs := make([][]segment.Descriptor, len(keys)), make([]error, len(keys))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(keys), commitReads) {
+		wg.Go(func() { c.readCommitWorker(ctx, cancel, keys, &next, groups, errs) })
+	}
+	wg.Wait()
+	return groups, errors.Join(errs...)
+}
+
+func (c *storeCatalog) readCommitWorker(ctx context.Context, cancel context.CancelFunc, keys []string, next *atomic.Int64, groups [][]segment.Descriptor, errs []error) {
+	for ctx.Err() == nil {
+		i := int(next.Add(1) - 1)
+		if i >= len(keys) {
+			return
+		}
+		ds, err := c.readOneCommit(ctx, keys[i])
+		if err != nil {
+			errs[i] = err
+			cancel()
+			return
+		}
+		groups[i] = ds
+	}
+}
+
+func (c *storeCatalog) readOneCommit(ctx context.Context, key string) ([]segment.Descriptor, error) {
+	body, err := c.store.GetSuffix(ctx, key, math.MaxInt64)
+	if err != nil {
+		return nil, fmt.Errorf("catalog: read commit: %w", err)
+	}
+	ds, err := decodeCommit(body)
+	if err != nil {
+		return nil, fmt.Errorf("catalog: parse commit %s: %w", key, err)
+	}
+	return ds, nil
 }
 
 // newestSnapshot is the key the snapshot pointer names, read so a load never lists the
@@ -501,6 +598,7 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("catalog: read snapshot %s: %w", key, err)
 	}
 	if strings.HasPrefix(key, c.snapshotPrefix) {
+		c.setSnapMeta(metaOf(key, snap))
 		return snap, nil
 	}
 	seq, err := seqOf(key)
@@ -517,7 +615,20 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 	for i, d := range snap.Descriptors {
 		v1.Entries = append(v1.Entries, entry{origin: origin{Seq: snap.Base + i}, D: d})
 	}
+	c.setSnapMeta(metaOf(key, v1))
 	return v1, nil
+}
+
+func (c *storeCatalog) setSnapMeta(m snapshotMeta) {
+	c.mu.Lock()
+	c.snapMeta = m
+	c.mu.Unlock()
+}
+
+func (c *storeCatalog) getSnapMeta() snapshotMeta {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.snapMeta
 }
 
 // matchesWhere admits a descriptor unless some predicate the descriptor can decide

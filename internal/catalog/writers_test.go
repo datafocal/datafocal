@@ -276,17 +276,22 @@ func TestWritersCommitLandingLate(t *testing.T) {
 // listStore counts the requests a catalog makes and the keys its LISTs return.
 type listStore struct {
 	clockStore
+	mu               *sync.Mutex
 	requests, listed *int
 }
 
 func (s listStore) List(ctx context.Context, prefix, after string) ([]string, error) {
 	keys, err := s.clockStore.List(ctx, prefix, after)
+	s.mu.Lock()
 	*s.requests, *s.listed = *s.requests+1, *s.listed+len(keys)
+	s.mu.Unlock()
 	return keys, err
 }
 
 func (s listStore) GetSuffix(ctx context.Context, key string, n int64) ([]byte, error) {
+	s.mu.Lock()
 	*s.requests++
+	s.mu.Unlock()
 	return s.clockStore.GetSuffix(ctx, key, n)
 }
 
@@ -300,8 +305,9 @@ func TestWritersLoadListsWhatIsNew(t *testing.T) {
 		writer := catalog.NewWithConfig(fs, "acme", catalog.Config{Writer: fmt.Sprint("node-", w)})
 		require.NoError(t, writer.Append(ctx, writerDesc(fmt.Sprint("node-", w), 0)))
 	}
+	var mu sync.Mutex
 	var requests, listed int
-	reader := catalog.NewWithConfig(listStore{fs, &requests, &listed}, "acme", catalog.Config{MaxAge: 5 * time.Second, Now: func() time.Time { return now }})
+	reader := catalog.NewWithConfig(listStore{fs, &mu, &requests, &listed}, "acme", catalog.Config{MaxAge: 5 * time.Second, Now: func() time.Time { return now }})
 	_, err := reader.Version(ctx)
 	require.NoError(t, err)
 	requests = 0

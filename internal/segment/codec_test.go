@@ -383,6 +383,7 @@ func TestTextZoneMapBounds(t *testing.T) {
 		{"a rune across the cut", []string{strings.Repeat("é", 40), strings.Repeat("é", 39) + "f"}, false, true},
 		{"the last rune", []string{strings.Repeat("\U0010FFFF", 30), strings.Repeat("\U0010FFFF", 29) + "a"}, false, false},
 		{"one long value", []string{long("same", 'z'), long("same", 'z')}, true, false},
+		{"oversized sole value", []string{strings.Repeat("a", 4096)}, false, true},
 	} {
 		var records []Record
 		for i, v := range tc.values {

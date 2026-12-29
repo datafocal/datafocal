@@ -44,6 +44,26 @@ type snapshot struct {
 	Descriptors []segment.Descriptor `json:"descriptors,omitempty"`
 }
 
+// snapshotMeta holds the header fields Snapshot needs to decide whether to write another
+// snapshot, without re-downloading and decoding the full snapshot body on every tick.
+type snapshotMeta struct {
+	key     string
+	seq     int
+	bucket  string
+	writers []string
+	commits int
+}
+
+func metaOf(key string, snap snapshot) snapshotMeta {
+	return snapshotMeta{
+		key:     key,
+		seq:     snap.Seq,
+		bucket:  snap.Bucket,
+		writers: slices.Clone(snap.Writers),
+		commits: sum(maps.Values(snap.Counts)),
+	}
+}
+
 // SnapshotConfig is when a Snapshotter writes.
 type SnapshotConfig struct {
 	MinCommits int // commits past the newest snapshot before another is written; 0 uses 1000
@@ -62,20 +82,20 @@ func NewSnapshotter(cat Catalog, cfg SnapshotConfig) Snapshotter {
 // Snapshot writes the snapshot create-only, so of two snapshotters racing to the same
 // seq one writes it and the other finds it written, then points readers at it.
 func (s *snapshotter) Snapshot(ctx context.Context) error {
-	newest, err := s.cat.loadSnapshot(ctx)
-	if err != nil {
-		return err
-	}
 	if err := s.cat.load(ctx, false); err != nil {
 		return err
 	}
-	snap := s.cat.fold(newest.Writers)
+	newest, err := s.newestMeta(ctx)
+	if err != nil {
+		return err
+	}
+	snap := s.cat.fold(newest.writers)
 	// A tenant's first snapshot lands at once; a day bounds how long commits wait on the lifecycle rule.
-	stale, _ := time.Parse("20060102T1504", newest.Bucket)
-	if added := sum(maps.Values(snap.Counts)) - sum(maps.Values(newest.Counts)); added < s.minCommits && (added == 0 || newest.Seq >= 0 && s.cat.storeNow().Sub(stale) < 24*time.Hour) {
+	stale, _ := time.Parse("20060102T1504", newest.bucket)
+	if added := sum(maps.Values(snap.Counts)) - newest.commits; added < s.minCommits && (added == 0 || newest.seq >= 0 && s.cat.storeNow().Sub(stale) < 24*time.Hour) {
 		return nil
 	}
-	snap.Seq = newest.Seq + 1
+	snap.Seq = newest.seq + 1
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return fmt.Errorf("catalog: marshal snapshot: %w", err)
@@ -88,7 +108,28 @@ func (s *snapshotter) Snapshot(ctx context.Context) error {
 	if err := storage.Retry(ctx, func() error { return s.cat.store.Put(ctx, s.cat.newestKey, []byte(key)) }); err != nil {
 		return fmt.Errorf("catalog: put snapshot pointer: %w", err)
 	}
+	s.cat.setSnapMeta(metaOf(key, snap))
 	return nil
+}
+
+// newestMeta returns the newest snapshot's header, reading the full snapshot only when the
+// pointer moved past what this catalog last loaded or wrote.
+func (s *snapshotter) newestMeta(ctx context.Context) (snapshotMeta, error) {
+	key, err := s.cat.newestSnapshot(ctx)
+	if err != nil {
+		return snapshotMeta{}, err
+	}
+	if key == "" {
+		return snapshotMeta{seq: -1}, nil
+	}
+	if meta := s.cat.getSnapMeta(); meta.key == key {
+		return meta, nil
+	}
+	snap, err := s.cat.loadSnapshot(ctx)
+	if err != nil {
+		return snapshotMeta{}, err
+	}
+	return metaOf(key, snap), nil
 }
 
 // fold is the cache as a snapshot less what kept drops, its writers table's indexes kept from table.
