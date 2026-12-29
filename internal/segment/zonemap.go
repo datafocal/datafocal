@@ -72,22 +72,28 @@ func (z ZoneMaps) merge(o ZoneMaps) {
 // message bodies otherwise kept two of its values whole in every footer and descriptor.
 const maxBoundBytes = 64
 
-// bounded is z with text bounds past maxBoundBytes cut, the minimum to a prefix and the maximum
+// maxSoleBytes is the longest single value a zone map keeps whole for SoleValue; anything
+// longer (such as a multi-KB log body or tool output in a 1-row segment) is cut to bounds.
+const maxSoleBytes = 256
+
+// Bounded is z with text bounds past maxBoundBytes cut, the minimum to a prefix and the maximum
 // to the least text above every one sharing its prefix, so each still bounds what it did;
-// bounds that agree stay whole, as the column's sole value (SoleValue).
-func (z ZoneMap) bounded() ZoneMap {
+// bounds that agree stay whole up to maxSoleBytes, as the column's sole value (SoleValue).
+func (z ZoneMap) Bounded() ZoneMap {
 	switch z.Type.Scalar() {
 	case value.TypeString:
-		if z.Min.String != z.Max.String {
+		if z.Min.String != z.Max.String || len(z.Min.String) > maxSoleBytes {
 			z.Min.String, z.Max.String = boundText(z.Min.String, false), boundText(z.Max.String, true)
 		}
 	case value.TypeJSON:
-		if string(z.Min.Bytes) != string(z.Max.Bytes) {
+		if string(z.Min.Bytes) != string(z.Max.Bytes) || len(z.Min.Bytes) > maxSoleBytes {
 			z.Min.Bytes, z.Max.Bytes = []byte(boundText(string(z.Min.Bytes), false)), []byte(boundText(string(z.Max.Bytes), true))
 		}
 	}
 	return z
 }
+
+func (z ZoneMap) bounded() ZoneMap { return z.Bounded() }
 
 // boundText is s cut to at most maxBoundBytes on a rune's start, and for an upper bound its
 // last rune then incremented, which UTF-8's byte order puts after every text the cut prefixes.

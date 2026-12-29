@@ -139,6 +139,7 @@ type ingest struct {
 	mu         sync.Mutex // serializes file-loop and Sink() calls into collector/cuts/carry
 	cuts       []cut
 	unsaved    bool // offsets changed since they were last saved
+	fresh      bool // offsets.json did not exist at New, so existing files start at EOF
 	ingestHost string
 }
 
@@ -173,13 +174,9 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
-	var state storage.Store
-	offsets := map[string]tail.Position{}
-	if cfg.StateDir != "" {
-		if offsets, err = loadOffsets(cfg.StateDir); err != nil {
-			return nil, err
-		}
-		state = storage.NewFS(cfg.StateDir)
+	state, offsets, fresh, err := openState(cfg)
+	if err != nil {
+		return nil, err
 	}
 	host := cfg.Host
 	if host == "" {
@@ -191,7 +188,7 @@ func New(cfg Config, c collector.Collector) (Ingest, error) {
 	}
 	return &ingest{cfg: cfg, collector: c, resolver: identity.New(cfg.Host), parsers: map[string]logformat.Parser{},
 		redacted: map[string][]string{}, labeled: map[string][]segment.Column{}, dated: map[string]time.Time{},
-		state: state, offsets: offsets, pending: map[string][]tail.Position{}, ingestHost: ingestHost}, nil
+		state: state, offsets: offsets, pending: map[string][]tail.Position{}, fresh: fresh, ingestHost: ingestHost}, nil
 }
 
 func validateConfig(cfg Config) error {
@@ -327,19 +324,62 @@ func detectedProducers(root string) (sources []Source, replaced []string) {
 	return sources, replaced
 }
 
-func loadOffsets(dir string) (map[string]tail.Position, error) {
+// openState loads saved offsets from cfg.StateDir, seeding pre-existing files at EOF on a
+// fresh install so only lines written from install time forward are ingested.
+func openState(cfg Config) (storage.Store, map[string]tail.Position, bool, error) {
+	if cfg.StateDir == "" {
+		return nil, map[string]tail.Position{}, false, nil
+	}
+	offsets, fresh, err := loadOffsets(cfg.StateDir)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if fresh && !cfg.PushOnly {
+		if err := seedOffsets(cfg.Sources, offsets); err != nil {
+			return nil, nil, false, err
+		}
+	}
+	return storage.NewFS(cfg.StateDir), offsets, fresh, nil
+}
+
+// seedOffsets records the current end of every pre-existing file so a fresh install
+// follows only lines written from install time forward, while files created later start at 0.
+func seedOffsets(sources []Source, offsets map[string]tail.Position) error {
+	for _, src := range sources {
+		if src.Kind == kindCommand {
+			continue
+		}
+		paths, err := src.paths()
+		if err != nil {
+			return fmt.Errorf("ingest: source %s: %w", src.Path, err)
+		}
+		for _, path := range paths {
+			pos, err := tail.End(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			offsets[path] = pos
+		}
+	}
+	return nil
+}
+
+func loadOffsets(dir string) (map[string]tail.Position, bool, error) {
 	offsets := map[string]tail.Position{}
 	data, err := os.ReadFile(filepath.Join(dir, offsetsKey))
 	if errors.Is(err, fs.ErrNotExist) {
-		return offsets, nil
+		return offsets, true, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ingest: read offsets: %w", err)
+		return nil, false, fmt.Errorf("ingest: read offsets: %w", err)
 	}
 	if err := json.Unmarshal(data, &offsets); err != nil {
-		return nil, fmt.Errorf("ingest: parse offsets: %w", err)
+		return nil, false, fmt.Errorf("ingest: parse offsets: %w", err)
 	}
-	return offsets, nil
+	return offsets, false, nil
 }
 
 // Run collects lines on one goroutine, so the offsets it saves after a flush never run
@@ -366,6 +406,9 @@ func (i *ingest) Run(ctx context.Context) (err error) {
 		if err := open(); err != nil {
 			return err
 		}
+	}
+	if err := i.saveFresh(ctx); err != nil {
+		return err
 	}
 	ticker := time.NewTicker(i.cfg.FlushInterval)
 	defer ticker.Stop()
@@ -394,6 +437,14 @@ func (i *ingest) Run(ctx context.Context) (err error) {
 			}
 		}
 	}
+}
+
+func (i *ingest) saveFresh(ctx context.Context) error {
+	if !i.fresh {
+		return nil
+	}
+	i.fresh = false
+	return i.put(ctx, i.offsets)
 }
 
 func (i *ingest) tick(ctx context.Context, open func() error) error {

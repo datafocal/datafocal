@@ -170,20 +170,25 @@ func (c *storeCatalog) readWriters(ctx context.Context) error {
 	}
 	slices.SortStableFunc(commits, func(a, b listed) int { return cmp.Compare(a.Seq, b.Seq) })
 	counts := maps.Clone(c.counts)
-	var read []entry
+	var toRead []listed
+	var toReadKeys []string
 	for _, l := range commits {
-		key, o := l.key, l.origin
-		if !l.ok || o.Seq != counts[o.Writer] {
+		if !l.ok || l.Seq != counts[l.Writer] {
 			continue
 		}
-		ds, err := c.readCommits(ctx, nil, []string{key})
-		if err != nil {
-			return err
-		}
+		toRead = append(toRead, l)
+		toReadKeys = append(toReadKeys, l.key)
+		counts[l.Writer]++
+	}
+	groups, err := c.readCommitGroups(ctx, toReadKeys)
+	if err != nil {
+		return err
+	}
+	var read []entry
+	for i, ds := range groups {
 		for _, d := range ds {
-			read = append(read, entry{origin: o, D: d})
+			read = append(read, entry{origin: toRead[i].origin, D: d})
 		}
-		counts[o.Writer]++
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

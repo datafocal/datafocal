@@ -645,9 +645,17 @@ func TestSnapshottersRacingLeaveOneSnapshot(t *testing.T) {
 // memStore is a Store over objects that counts its GETs and LISTs, a GET of a missing
 // object failing as a deleted one does.
 func memStore(objects map[string][]byte, gets, lists *int) storage.Fake {
-	put := func(key string, body []byte) error { objects[key] = body; return nil }
+	var mu sync.Mutex
+	put := func(key string, body []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		objects[key] = body
+		return nil
+	}
 	return storage.Fake{
 		GetSuffixFn: func(key string, _ int64) ([]byte, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			*gets++
 			body, ok := objects[key]
 			if !ok {
@@ -658,6 +666,8 @@ func memStore(objects map[string][]byte, gets, lists *int) storage.Fake {
 		PutFn:         put,
 		PutIfAbsentFn: put,
 		ListFn: func(prefix, after string) ([]string, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			*lists++
 			var keys []string
 			for key := range objects {
@@ -797,4 +807,50 @@ func TestCatalogReadsTheLayoutBeforeRetention(t *testing.T) {
 	got, err := cat.Prune(ctx, v, selector.Resolved{})
 	require.NoError(t, err)
 	assert.Equal(t, all[1:], got)
+}
+
+// TestSnapshotSkipsRereadWhenUnchanged pins that Snapshot does not re-download the full
+// snapshot body on no-op ticks when the snapshot pointer has not moved.
+func TestSnapshotSkipsRereadWhenUnchanged(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Hour)
+	objects := map[string][]byte{}
+	var gets, lists int
+	store := memStore(objects, &gets, &lists)
+	cat := catalog.NewWithConfig(store, "acme", catalog.Config{Retention: 24 * time.Hour, Writer: "compactor"})
+	snap := catalog.NewSnapshotter(cat, catalog.SnapshotConfig{MinCommits: 100})
+
+	require.NoError(t, cat.Append(ctx, desc("s1", "api", now, now.Add(time.Minute))))
+	require.NoError(t, snap.Snapshot(ctx)) // first snapshot lands at once
+	require.Contains(t, objects, "acme/catalog/newest-snapshot")
+
+	// Subsequent no-op Snapshot calls only read the pointer, never the snapshot body.
+	gets = 0
+	require.NoError(t, snap.Snapshot(ctx))
+	assert.Equal(t, 1, gets, "no-op tick reads only newest-snapshot pointer")
+}
+
+// TestCatalogBoundsOversizedZoneMapsOnLoad pins that descriptors already committed with
+// huge single-value zone-map strings are bounded when loaded into the catalog cache.
+func TestCatalogBoundsOversizedZoneMapsOnLoad(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Hour)
+	store := storage.NewFS(t.TempDir())
+	huge := strings.Repeat("tool-output-", 1000)
+	d := desc("s1", "api", now, now.Add(time.Minute))
+	d.ZoneMaps = segment.ZoneMaps{
+		"message": {Type: value.TypeString, Min: value.Value{String: huge}, Max: value.Value{String: huge}, PresentRows: 1},
+	}
+	w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "node-a"})
+	require.NoError(t, w.Append(ctx, d))
+
+	cat := catalog.New(store, "acme")
+	v, err := cat.Version(ctx)
+	require.NoError(t, err)
+	got, err := cat.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	zm := got[0].ZoneMaps["message"]
+	assert.LessOrEqual(t, len(zm.Min.String)+len(zm.Max.String), 2*68)
+	assert.True(t, zm.MayContainString(huge))
 }
