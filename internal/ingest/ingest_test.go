@@ -485,13 +485,55 @@ func TestRunFlushesAndSavesOffsetsAtShutdown(t *testing.T) {
 	assert.ElementsMatch(t, []string{"a2", "b1", "b2", "c1", "c2", "a3"}, got)
 	assert.Empty(t, collected)
 	assert.Equal(t, 1, flushes)
-	offsets, err := loadOffsets(cfg.StateDir)
+	offsets, _, err := loadOffsets(cfg.StateDir)
 	require.NoError(t, err)
 	assert.Len(t, offsets, 3)
 	for i, want := range []int64{9, 6, 6} {
 		assert.Equal(t, want, offsets[cfg.Sources[i].Path].Offset)
 		assert.NotZero(t, offsets[cfg.Sources[i].Path].File, "the file read is saved with the offset")
 	}
+}
+
+// TestFreshInstallStartsExistingFilesAtEnd pins that a fresh install (no offsets.json yet)
+// skips historical lines in pre-existing files while reading newly appended lines and any
+// new files created after startup from byte 0.
+func TestFreshInstallStartsExistingFilesAtEnd(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "old.log")
+	require.NoError(t, os.WriteFile(existing, []byte("old1\nold2\n"), 0o644))
+	collected := make(chan string, 4)
+	stop := start(t, Config{
+		Sources:       []Source{{Path: filepath.Join(dir, "*.log")}},
+		StateDir:      filepath.Join(dir, "state"),
+		FlushInterval: 10 * time.Millisecond,
+	}, collector.Fake{
+		CollectFn: func(r segment.Record) (collector.CollectResult, error) {
+			collected <- r.Columns[0].Value.String
+			return collector.CollectResult{}, nil
+		},
+	})
+	f, err := os.OpenFile(existing, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("live1\n")
+	require.NoError(t, errors.Join(err, f.Close()))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "new.log"), []byte("new1\n"), 0o644))
+
+	var got []string
+	for range 2 {
+		select {
+		case msg := <-collected:
+			got = append(got, msg)
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "timed out waiting for post-install lines")
+		}
+	}
+	require.NoError(t, stop())
+	assert.ElementsMatch(t, []string{"live1", "new1"}, got)
+	offsets, fresh, err := loadOffsets(filepath.Join(dir, "state"))
+	require.NoError(t, err)
+	assert.False(t, fresh)
+	assert.Equal(t, int64(len("old1\nold2\nlive1\n")), offsets[existing].Offset)
+	assert.Equal(t, int64(len("new1\n")), offsets[filepath.Join(dir, "new.log")].Offset)
 }
 
 func TestRunCutsEachInterval(t *testing.T) {

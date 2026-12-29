@@ -127,6 +127,20 @@ func signal(wake chan struct{}) {
 	}
 }
 
+// End returns the Position at the current end of path so a fresh install follows only
+// lines written from now on without backfilling historical content.
+func End(path string) (Position, error) {
+	target, err := filepath.EvalSymlinks(filepath.Clean(path))
+	if err != nil {
+		return Position{}, fmt.Errorf("tail: resolve %s: %w", path, err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return Position{}, fmt.Errorf("tail: stat %s: %w", target, err)
+	}
+	return Position{File: fileID(target, info), Offset: info.Size()}, nil
+}
+
 // Open watches the directories of path and of the file a symlink path names rather than
 // the file, so a write through the link and a rename and recreate are seen.
 func (w *watcher) Open(path string, from Position) (Follower, error) {
