@@ -1,10 +1,8 @@
 name: main
 
-# The runs too costly for every PR, on each push to main: the race suite, the bench smoke
-# run and the images.
+# Manual-only runs too costly for every PR: the race suite, the bench smoke run and the images.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
