@@ -2,6 +2,7 @@ package segment
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -55,70 +56,35 @@ type aggGroupAcc struct {
 	nums   map[uint16]*AggNum
 }
 
-// AggBuilder folds records into per-minute partials one batch (e.g. one row group) at a
-// time so the compactor does not materialize an entire merged hour in memory at once.
-type AggBuilder struct {
-	dims, nums     []string
-	dimIdx, numIdx map[string]int
-	dimVals        []string
-	byKey          map[string]*aggGroupAcc
-	maxGroups      int
-	overflowed     bool
-}
-
-// NewAggBuilder initializes a streaming aggregate builder from footer for a segment of
-// totalRows rows; it returns nil when footer carries no eligible dimension columns.
-func NewAggBuilder(footer Footer, totalRows int) *AggBuilder {
+// BuildAgg streams row groups from rd into per-minute partials for loc/footer. Returns nil
+// when footer has no eligible dimensions or grouped cardinality exceeds totalRows/4 so
+// high-cardinality hours keep the row path.
+func BuildAgg(ctx context.Context, rd Reader, loc ObjectLocation, footer Footer, totalRows int) (*AggPartials, error) {
 	if totalRows <= 0 {
-		return nil
+		return nil, nil
 	}
 	dims, nums := aggColumnsFromFooter(footer)
 	if len(dims) == 0 {
-		return nil
+		return nil, nil
 	}
-	return &AggBuilder{
-		dims:      dims,
-		nums:      nums,
-		dimIdx:    indexMap(dims),
-		numIdx:    indexMap(nums),
-		dimVals:   make([]string, len(dims)),
-		byKey:     map[string]*aggGroupAcc{},
-		maxGroups: totalRows / 4,
-	}
-}
-
-// Add folds records into the builder, returning false once grouped cardinality exceeds
-// totalRows/4 so the caller can stop reading remaining row groups early.
-func (b *AggBuilder) Add(records []Record) bool {
-	if b == nil || b.overflowed {
-		return false
-	}
-	for _, r := range records {
-		if !foldAggRecord(r, b.dimIdx, b.numIdx, b.dimVals, b.byKey, b.maxGroups) {
-			b.overflowed = true
-			b.byKey = nil
-			return false
+	dimIdx, numIdx := indexMap(dims), indexMap(nums)
+	dimVals := make([]string, len(dims))
+	byKey, maxGroups := map[string]*aggGroupAcc{}, totalRows/4
+	for g := range footer.RowGroups {
+		records, _, err := rd.RowGroupRecords(ctx, loc, footer, g)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range records {
+			if !foldAggRecord(r, dimIdx, numIdx, dimVals, byKey, maxGroups) {
+				return nil, nil
+			}
 		}
 	}
-	return true
-}
-
-// Build finalizes the accumulated partials, or returns nil if the builder overflowed or saw no rows.
-func (b *AggBuilder) Build() *AggPartials {
-	if b == nil || b.overflowed || len(b.byKey) == 0 {
-		return nil
+	if len(byKey) == 0 {
+		return nil, nil
 	}
-	return &AggPartials{Dimensions: b.dims, Numeric: b.nums, Groups: finalizeAggGroups(b.byKey)}
-}
-
-// BuildAgg builds per-minute partials from records and their hour footer. Returns nil when
-// the grouped cardinality exceeds len(records)/4 so high-cardinality hours keep the row path.
-func BuildAgg(records []Record, footer Footer) *AggPartials {
-	b := NewAggBuilder(footer, len(records))
-	if !b.Add(records) {
-		return nil
-	}
-	return b.Build()
+	return &AggPartials{Dimensions: dims, Numeric: nums, Groups: finalizeAggGroups(byKey)}, nil
 }
 
 func foldAggRecord(r Record, dimIdx, numIdx map[string]int, dimVals []string, byKey map[string]*aggGroupAcc, maxGroups int) bool {

@@ -349,17 +349,10 @@ func (c compactor) putAgg(ctx context.Context, tier segment.Tier, merged segment
 	if err != nil {
 		return segment.ObjectLocation{}, err
 	}
-	ab := segment.NewAggBuilder(footer, merged.Rows)
-	for g := range footer.RowGroups {
-		records, _, err := rd.RowGroupRecords(ctx, merged.Object, footer, g)
-		if err != nil {
-			return segment.ObjectLocation{}, err
-		}
-		if !ab.Add(records) {
-			break
-		}
+	partials, err := segment.BuildAgg(ctx, rd, merged.Object, footer, merged.Rows)
+	if err != nil {
+		return segment.ObjectLocation{}, err
 	}
-	partials := ab.Build()
 	if partials == nil {
 		slog.Default().Info("merged segment agg", "segment", merged.ID, "agg_skipped", "groups")
 		return segment.ObjectLocation{}, nil
