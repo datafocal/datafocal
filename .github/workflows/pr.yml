@@ -50,7 +50,7 @@ jobs:
               CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build ./cmd/...
             done
           done
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.12.2
       - uses: actions/cache@v6
