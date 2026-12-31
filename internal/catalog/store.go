@@ -445,46 +445,39 @@ func (c *storeCatalog) add(e entry, cutoff time.Time) {
 	if !cutoff.IsZero() && !overlaps(e.D, selector.Window{From: cutoff}) {
 		return
 	}
-	e.Writer = intern(e.Writer)
+	e.Writer = unique.Make(e.Writer).Value()
 	c.entries = append(c.entries, e)
 	for _, id := range e.D.Supersedes {
 		c.supersededBy[id] = append(c.supersededBy[id], e.origin)
 	}
 }
 
-func intern(s string) string {
-	if s == "" {
-		return ""
-	}
-	return unique.Make(s).Value()
-}
-
 // compactDescriptor bounds oversized zone-map strings from older commits and interns
 // repeated metadata strings so thousands of cached descriptors share their backing memory.
 func compactDescriptor(d segment.Descriptor) segment.Descriptor {
-	d.Stream.Service = intern(d.Stream.Service)
+	d.Stream.Service = unique.Make(d.Stream.Service).Value()
 	if len(d.Stream.Labels) > 0 {
 		labels := make(map[string]string, len(d.Stream.Labels))
 		for k, v := range d.Stream.Labels {
-			labels[intern(k)] = intern(v)
+			labels[unique.Make(k).Value()] = unique.Make(v).Value()
 		}
 		d.Stream.Labels = labels
 	}
 	for i, s := range d.Services {
-		d.Services[i] = intern(s)
+		d.Services[i] = unique.Make(s).Value()
 	}
 	for i, p := range d.PatternIDs {
-		d.PatternIDs[i] = intern(p)
+		d.PatternIDs[i] = unique.Make(p).Value()
 	}
 	if len(d.ZoneMaps) > 0 {
 		zms := make(segment.ZoneMaps, len(d.ZoneMaps))
 		for k, zm := range d.ZoneMaps {
 			zm = zm.Bounded()
 			if zm.Type.Scalar() == value.TypeString {
-				zm.Min.String = intern(zm.Min.String)
-				zm.Max.String = intern(zm.Max.String)
+				zm.Min.String = unique.Make(zm.Min.String).Value()
+				zm.Max.String = unique.Make(zm.Max.String).Value()
 			}
-			zms[intern(k)] = zm
+			zms[unique.Make(k).Value()] = zm
 		}
 		d.ZoneMaps = zms
 	}

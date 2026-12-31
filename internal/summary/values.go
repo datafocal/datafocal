@@ -104,9 +104,9 @@ func (t *valueTable) add(counts ValueCounts, retentionStart int64) {
 			continue
 		}
 		s := valueSeries{
-			PatternID: internValue(k.PatternID),
-			Column:    internValue(k.Column),
-			Value:     internValue(k.Value),
+			PatternID: unique.Make(k.PatternID).Value(),
+			Column:    unique.Make(k.Column).Value(),
+			Value:     unique.Make(k.Value).Value(),
 		}
 		bins := t.series[s]
 		if bins == nil {
@@ -126,23 +126,16 @@ func (t *valueTable) add(counts ValueCounts, retentionStart int64) {
 	t.evictOldest()
 }
 
-func internValue(s string) string {
-	if s == "" {
-		return ""
-	}
-	return unique.Make(s).Value()
-}
-
 // widen counts k's value among its column's, and past maxValues drops the column's series
 // for good, reporting whether it did.
 func (t *valueTable) widen(k ValueKey) bool {
-	col := internValue(k.Column)
+	col := unique.Make(k.Column).Value()
 	values := t.distinct[col]
 	if values == nil {
 		values = map[string]struct{}{}
 		t.distinct[col] = values
 	}
-	if values[internValue(k.Value)] = struct{}{}; len(values) <= t.maxValues {
+	if values[unique.Make(k.Value).Value()] = struct{}{}; len(values) <= t.maxValues {
 		return false
 	}
 	t.wide[col] = true
