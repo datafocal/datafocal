@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +53,21 @@ type Config struct {
 	Window time.Duration
 	// Summary is the querier's summary config, whose bin width and sketch columns a rollup is built for.
 	Summary summary.Config
+	// Shard and Shards partition compaction across multiple replicas; Shards <= 1 runs unsharded.
+	// Only Shard 0 snapshots the catalog.
+	Shard  int
+	Shards int
+	// MaxMergedRows and MaxMergedBytes cap a single merged segment's inputs so high-volume
+	// multi-host hours split into bounded output segments rather than exhausting compactor RAM.
+	// Zero uses defaults (250,000 rows, 64 MiB estimated input bytes).
+	MaxMergedRows  int
+	MaxMergedBytes int64
 }
+
+const (
+	defaultMaxMergedRows  = 250_000
+	defaultMaxMergedBytes = int64(64 << 20)
+)
 
 // New returns a Compactor of tenant's segments looking back over every hour, with rollups for
 // the default summary config.
@@ -94,30 +110,79 @@ func (c compactor) Run(ctx context.Context, settled time.Time) error {
 	var failed []error
 	// Snapshot before merging so a failing or OOMing merge cannot starve catalog snapshots
 	// and let bucket lifecycle expire the last snapshot.
-	if err := c.snapshotter.Snapshot(ctx); err != nil {
-		failed = append(failed, fmt.Errorf("compact: snapshot: %w", err))
+	if err := c.maybeSnapshot(ctx); err != nil {
+		failed = append(failed, err)
 	}
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
 		}
-		group, start := groups[key], time.Unix(key.start, 0).UTC()
-		if !mergeable(group, start.Add(key.width), newest[key.stream], settled) {
-			continue
-		}
-		tier := segment.TierHour
-		if key.width < time.Hour {
-			tier = segment.TierWindow
-		}
-		if err := c.mergeDecodable(ctx, group, tier); err != nil {
-			slog.Default().Error("merge failed", "service", group[0].Stream.Service, "stream", key.stream, "start", start, "tier", tier, "inputs", len(group), "error", err)
-			failed = append(failed, fmt.Errorf("compact: %s %s %s: %w", group[0].Stream.Service, tier, start.Format(time.RFC3339), err))
+		if err := c.mergeSpan(ctx, key, groups[key], newest[key.stream], settled); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	if err := c.snapshotter.Snapshot(ctx); err != nil {
-		failed = append(failed, fmt.Errorf("compact: snapshot: %w", err))
+	if err := c.maybeSnapshot(ctx); err != nil {
+		failed = append(failed, err)
 	}
 	return errors.Join(failed...)
+}
+
+// maybeSnapshot snapshots the catalog on shard 0 only so sharded compactors never race.
+func (c compactor) maybeSnapshot(ctx context.Context) error {
+	if c.cfg.Shards > 1 && c.cfg.Shard != 0 {
+		return nil
+	}
+	if err := c.snapshotter.Snapshot(ctx); err != nil {
+		return fmt.Errorf("compact: snapshot: %w", err)
+	}
+	return nil
+}
+
+func (c compactor) mergeSpan(ctx context.Context, key span, group []segment.Descriptor, newest, settled time.Time) error {
+	if c.cfg.Shards > 1 && spanShard(key, c.cfg.Shards) != c.cfg.Shard {
+		return nil
+	}
+	start := time.Unix(key.start, 0).UTC()
+	if !mergeable(group, start.Add(key.width), newest, settled) {
+		return nil
+	}
+	tier := segment.TierHour
+	if key.width < time.Hour {
+		tier = segment.TierWindow
+	}
+	if err := c.mergeBounded(ctx, group, tier); err != nil {
+		slog.Default().Error("merge failed", "service", group[0].Stream.Service, "stream", key.stream, "start", start, "tier", tier, "inputs", len(group), "error", err)
+		return fmt.Errorf("compact: %s %s %s: %w", group[0].Stream.Service, tier, start.Format(time.RFC3339), err)
+	}
+	return nil
+}
+
+// compactionStream strips per-host labels (host, node) from s so collectors on many hosts
+// merge into shared hourly segments rather than multiplying catalog descriptors by host count.
+func compactionStream(s segment.Stream) segment.Stream {
+	if _, hasHost := s.Labels[segment.ColHost]; !hasHost {
+		if _, hasNode := s.Labels["node"]; !hasNode {
+			return s
+		}
+	}
+	labels := make(map[string]string, len(s.Labels))
+	for k, v := range s.Labels {
+		if k != segment.ColHost && k != "node" {
+			labels[k] = v
+		}
+	}
+	if len(labels) == 0 {
+		labels = nil
+	}
+	return segment.Stream{Service: s.Service, Labels: labels}
+}
+
+func spanShard(key span, shards int) int {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key.stream))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(key.start, 10)))
+	return int(h.Sum64() % uint64(shards))
 }
 
 // spans groups descs by stream and hour, or by window of an hour no later segment of its stream
@@ -125,13 +190,13 @@ func (c compactor) Run(ctx context.Context, settled time.Time) error {
 func (c compactor) spans(descs []segment.Descriptor) (map[span][]segment.Descriptor, map[string]time.Time) {
 	newest := map[string]time.Time{}
 	for _, d := range descs {
-		if stream := d.Stream.Fingerprint(); d.TimeRange.Min.After(newest[stream]) {
+		if stream := compactionStream(d.Stream).Fingerprint(); d.TimeRange.Min.After(newest[stream]) {
 			newest[stream] = d.TimeRange.Min
 		}
 	}
 	groups := map[span][]segment.Descriptor{}
 	for _, d := range descs {
-		key := span{stream: d.Stream.Fingerprint(), width: time.Hour}
+		key := span{stream: compactionStream(d.Stream).Fingerprint(), width: time.Hour}
 		if hour := d.TimeRange.Min.Truncate(time.Hour); c.cfg.Window > 0 && newest[key.stream].Before(hour.Add(time.Hour)) {
 			key.width = c.cfg.Window
 		}
@@ -153,6 +218,46 @@ func mergeable(group []segment.Descriptor, end, newest, settled time.Time) bool 
 // segment written before row groups were cut by cells can hold one that decodes to more
 // memory than the compactor has, as a 210,000-row group did on the factory.
 var maxInputGroupCells = 2 * segment.MaxGroupCells
+
+// mergeBounded splits a large span into bounded chunks by row/byte budget so a high-volume
+// multi-host hour produces multiple bounded segments instead of exceeding compactor memory.
+func (c compactor) mergeBounded(ctx context.Context, group []segment.Descriptor, tier segment.Tier) error {
+	slices.SortFunc(group, func(a, b segment.Descriptor) int {
+		return cmp.Or(a.TimeRange.Min.Compare(b.TimeRange.Min), cmp.Compare(a.ID, b.ID))
+	})
+	maxRows := cmp.Or(c.cfg.MaxMergedRows, defaultMaxMergedRows)
+	maxBytes := cmp.Or(c.cfg.MaxMergedBytes, defaultMaxMergedBytes)
+	var failed []error
+	for _, chunk := range chunkInputs(group, maxRows, maxBytes) {
+		if len(chunk) < 2 {
+			continue
+		}
+		if err := c.mergeDecodable(ctx, chunk, tier); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func chunkInputs(sorted []segment.Descriptor, maxRows int, maxBytes int64) [][]segment.Descriptor {
+	var chunks [][]segment.Descriptor
+	var cur []segment.Descriptor
+	var rows int
+	var bytes int64
+	for _, d := range sorted {
+		if len(cur) > 0 && (rows+d.Rows > maxRows || bytes+d.EstimatedSize > maxBytes) {
+			chunks = append(chunks, cur)
+			cur, rows, bytes = nil, 0, 0
+		}
+		cur = append(cur, d)
+		rows += d.Rows
+		bytes += d.EstimatedSize
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
 
 // mergeDecodable merges group less each segment with a row group past maxInputGroupCells,
 // which stays as it is, still served, while the rest of its hour merges without it.
@@ -183,7 +288,7 @@ func (c compactor) merge(ctx context.Context, inputs []segment.Descriptor, tier 
 		rows += d.Rows
 	}
 	slog.Default().Info("merging segments", "service", newest.Stream.Service, "tier", tier, "start", inputs[0].TimeRange.Min, "inputs", len(inputs), "rows", rows)
-	w := segment.NewWriter(segment.BuilderConfig{Tenant: c.cfg.Tenant, Stream: newest.Stream, CreatedAt: newest.CreatedAt}, columnTypes(inputs))
+	w := segment.NewWriter(segment.BuilderConfig{Tenant: c.cfg.Tenant, Stream: compactionStream(newest.Stream), CreatedAt: newest.CreatedAt}, columnTypes(inputs))
 	ids := make([]string, len(inputs))
 	filtered := map[string]bool{}
 	var profile segment.PatternProfile

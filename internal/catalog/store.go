@@ -38,6 +38,7 @@ type storeCatalog struct {
 	prefix         string
 	writers        string
 	snapshotPrefix string
+	dayPrefix      string
 	newestKey      string
 	// retention is how long after its last row a descriptor is still read; 0 keeps every one.
 	retention time.Duration
@@ -127,8 +128,8 @@ func NewWithConfig(store storage.Store, tenant string, cfg Config) Catalog {
 		cfg.Now = time.Now
 	}
 	return &storeCatalog{store: store, prefix: tenant + "/catalog/v1/", snapshotPrefix: tenant + "/catalog/snapshot/v3/",
-		newestKey: tenant + "/catalog/newest-snapshot", retention: cfg.Retention, supersededBy: map[string][]origin{},
-		grace: cfg.Grace, now: cfg.Now, maxAge: cfg.MaxAge, writers: tenant + "/catalog/w/", writer: cfg.Writer, seq: -1}
+		dayPrefix: tenant + "/catalog/snapshot/days/", newestKey: tenant + "/catalog/newest-snapshot", retention: cfg.Retention,
+		supersededBy: map[string][]origin{}, grace: cfg.Grace, now: cfg.Now, maxAge: cfg.MaxAge, writers: tenant + "/catalog/w/", writer: cfg.Writer, seq: -1}
 }
 
 func (c *storeCatalog) commitKey(seq int) string {
@@ -602,11 +603,7 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("catalog: read snapshot %s: %w", key, err)
 	}
 	if strings.HasPrefix(key, c.snapshotPrefix) {
-		for i := range snap.Entries {
-			snap.Entries[i].D = compactDescriptor(snap.Entries[i].D)
-		}
-		c.setSnapMeta(metaOf(key, snap))
-		return snap, nil
+		return c.finishV3Snapshot(ctx, key, snap)
 	}
 	seq, err := seqOf(key)
 	if err != nil {
@@ -626,6 +623,27 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 	return v1, nil
 }
 
+func (c *storeCatalog) finishV3Snapshot(ctx context.Context, key string, snap snapshot) (snapshot, error) {
+	if len(snap.Days) == 0 {
+		for i := range snap.Entries {
+			snap.Entries[i].D = compactDescriptor(snap.Entries[i].D)
+		}
+		c.setSnapMeta(metaOf(key, snap))
+		return snap, nil
+	}
+	entries, expired, err := c.loadDayChunks(ctx, snap.Days)
+	if err != nil {
+		return snapshot{}, err
+	}
+	if expired {
+		slog.Default().WarnContext(ctx, "catalog snapshot day chunk expired, reading every commit", "key", key)
+		return snapshot{Seq: -1}, nil
+	}
+	snap.Entries = entries
+	c.setSnapMeta(metaOf(key, snap))
+	return snap, nil
+}
+
 func (c *storeCatalog) setSnapMeta(m snapshotMeta) {
 	c.mu.Lock()
 	c.snapMeta = m
@@ -636,6 +654,101 @@ func (c *storeCatalog) getSnapMeta() snapshotMeta {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.snapMeta
+}
+
+type dayChunkLoader struct {
+	cat     *storeCatalog
+	keys    []string
+	chunks  [][]entry
+	errs    []error
+	next    atomic.Int64
+	expired atomic.Bool
+}
+
+func (l *dayChunkLoader) run(ctx context.Context, cancel context.CancelFunc) {
+	for ctx.Err() == nil {
+		i := int(l.next.Add(1) - 1)
+		if i >= len(l.keys) {
+			return
+		}
+		ch, missing, err := l.cat.readDayChunk(ctx, l.keys[i])
+		if missing {
+			l.expired.Store(true)
+			cancel()
+			return
+		}
+		if err != nil {
+			l.errs[i] = err
+			cancel()
+			return
+		}
+		l.chunks[i] = ch
+	}
+}
+
+// loadDayChunks reads retained day chunks in parallel, skipping days strictly before cutoff.
+func (c *storeCatalog) loadDayChunks(ctx context.Context, days map[string]string) ([]entry, bool, error) {
+	cutoffDay := ""
+	if cutoff := c.cutoff(); !cutoff.IsZero() {
+		cutoffDay = cutoff.UTC().Format("2006-01-02")
+	}
+	var keys []string
+	for _, day := range slices.Sorted(maps.Keys(days)) {
+		if cutoffDay != "" && day != "0000-00-00" && day < cutoffDay {
+			continue
+		}
+		keys = append(keys, days[day])
+	}
+	if len(keys) == 0 {
+		return nil, false, nil
+	}
+	loader := &dayChunkLoader{
+		cat:    c,
+		keys:   keys,
+		chunks: make([][]entry, len(keys)),
+		errs:   make([]error, len(keys)),
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	for range min(len(keys), commitReads) {
+		wg.Go(func() { loader.run(ctx, cancel) })
+	}
+	wg.Wait()
+	if loader.expired.Load() {
+		return nil, true, nil
+	}
+	if err := errors.Join(loader.errs...); err != nil {
+		return nil, false, err
+	}
+	var all []entry
+	for _, ch := range loader.chunks {
+		all = append(all, ch...)
+	}
+	return all, false, nil
+}
+
+func (c *storeCatalog) readDayChunk(ctx context.Context, key string) ([]entry, bool, error) {
+	body, err := c.store.GetSuffix(ctx, key, math.MaxInt64)
+	if err != nil {
+		if listed, listErr := c.store.List(ctx, key, ""); listErr == nil && len(listed) == 0 {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("catalog: read snapshot day %s: %w", key, err)
+	}
+	dec, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, false, fmt.Errorf("catalog: decompress snapshot day %s: %w", key, err)
+	}
+	defer dec.Close()
+	var ch []entry
+	if err := json.NewDecoder(dec).Decode(&ch); err != nil {
+		return nil, false, fmt.Errorf("catalog: decode snapshot day %s: %w", key, err)
+	}
+	for i := range ch {
+		ch[i].D = compactDescriptor(ch[i].D)
+	}
+	return ch, false, nil
 }
 
 // matchesWhere admits a descriptor unless some predicate the descriptor can decide
