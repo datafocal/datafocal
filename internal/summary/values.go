@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"unique"
 
 	"github.com/datafocal/datafocal/internal/segment"
 )
@@ -102,7 +103,11 @@ func (t *valueTable) add(counts ValueCounts, retentionStart int64) {
 		if k.Bin < retentionStart || t.wide[k.Column] || t.widen(k) {
 			continue
 		}
-		s := valueSeries{PatternID: k.PatternID, Column: k.Column, Value: k.Value}
+		s := valueSeries{
+			PatternID: internValue(k.PatternID),
+			Column:    internValue(k.Column),
+			Value:     internValue(k.Value),
+		}
 		bins := t.series[s]
 		if bins == nil {
 			bins = &valueBins{last: k.Bin, rows: map[int64]uint64{}}
@@ -121,20 +126,28 @@ func (t *valueTable) add(counts ValueCounts, retentionStart int64) {
 	t.evictOldest()
 }
 
+func internValue(s string) string {
+	if s == "" {
+		return ""
+	}
+	return unique.Make(s).Value()
+}
+
 // widen counts k's value among its column's, and past maxValues drops the column's series
 // for good, reporting whether it did.
 func (t *valueTable) widen(k ValueKey) bool {
-	values := t.distinct[k.Column]
+	col := internValue(k.Column)
+	values := t.distinct[col]
 	if values == nil {
 		values = map[string]struct{}{}
-		t.distinct[k.Column] = values
+		t.distinct[col] = values
 	}
-	if values[k.Value] = struct{}{}; len(values) <= t.maxValues {
+	if values[internValue(k.Value)] = struct{}{}; len(values) <= t.maxValues {
 		return false
 	}
-	t.wide[k.Column] = true
-	delete(t.distinct, k.Column)
-	maps.DeleteFunc(t.series, func(s valueSeries, _ *valueBins) bool { return s.Column == k.Column })
+	t.wide[col] = true
+	delete(t.distinct, col)
+	maps.DeleteFunc(t.series, func(s valueSeries, _ *valueBins) bool { return s.Column == col })
 	return true
 }
 

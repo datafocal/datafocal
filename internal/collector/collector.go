@@ -31,7 +31,7 @@ const maxSealing = 2
 
 // maxOpenBuckets bounds the alignment buckets a batch holds open, which catching up on
 // files read at different speeds fills where tailing live logs fills one or two.
-const maxOpenBuckets = 16
+const maxOpenBuckets = 64
 
 // Collector parses records into a batch that Flush saves, per
 // docs/architecture.md#how-a-log-line-becomes-a-segment-the-write-path.

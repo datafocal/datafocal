@@ -92,6 +92,11 @@ func (c compactor) Run(ctx context.Context, settled time.Time) error {
 		return cmp.Or(cmp.Compare(b.start, a.start), cmp.Compare(a.stream, b.stream))
 	})
 	var failed []error
+	// Snapshot before merging so a failing or OOMing merge cannot starve catalog snapshots
+	// and let bucket lifecycle expire the last snapshot.
+	if err := c.snapshotter.Snapshot(ctx); err != nil {
+		failed = append(failed, fmt.Errorf("compact: snapshot: %w", err))
+	}
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
@@ -333,18 +338,28 @@ func (c compactor) putRollup(ctx context.Context, merged segment.Descriptor, bod
 	return rollup, filters, c.store.Put(ctx, rollup.Key, encoded)
 }
 
-// putAgg writes per-minute partial aggregates beside a merged hour segment, skipping
-// high-cardinality hours where groups exceed rows/4.
+// putAgg writes per-minute partial aggregates beside a merged hour segment, streaming one
+// row group at a time and skipping high-cardinality hours where groups exceed rows/4.
 func (c compactor) putAgg(ctx context.Context, tier segment.Tier, merged segment.Descriptor, body []byte) (segment.ObjectLocation, error) {
 	if tier != segment.TierHour {
 		return segment.ObjectLocation{}, nil
 	}
 	rd := bodyReader(body)
-	records, footer, _, err := rd.Records(ctx, merged.Object)
+	footer, _, err := rd.Footer(ctx, merged.Object)
 	if err != nil {
 		return segment.ObjectLocation{}, err
 	}
-	partials := segment.BuildAgg(records, footer)
+	ab := segment.NewAggBuilder(footer, merged.Rows)
+	for g := range footer.RowGroups {
+		records, _, err := rd.RowGroupRecords(ctx, merged.Object, footer, g)
+		if err != nil {
+			return segment.ObjectLocation{}, err
+		}
+		if !ab.Add(records) {
+			break
+		}
+	}
+	partials := ab.Build()
 	if partials == nil {
 		slog.Default().Info("merged segment agg", "segment", merged.ID, "agg_skipped", "groups")
 		return segment.ObjectLocation{}, nil

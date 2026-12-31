@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -878,4 +879,59 @@ func TestCatalogColdLoadDropsExpiredAndStreamsBatches(t *testing.T) {
 	got, err := cat.Prune(ctx, v, selector.Resolved{})
 	require.NoError(t, err)
 	assert.Len(t, got, total/2)
+}
+
+// TestCatalogColdLoadMemoryBudget pins that cold-loading a backlog of commits carrying
+// oversized pre-fix ZoneMap strings stays well under the raw uncompacted size in live heap.
+func TestCatalogColdLoadMemoryBudget(t *testing.T) {
+	ctx := t.Context()
+	store := buildBloatedCommitStore(t, 1000, 16*1024) // ~32 MB of raw ZoneMap strings (Min + Max)
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	cat := catalog.NewWithRetention(store, "acme", 24*time.Hour)
+	v, err := cat.Version(ctx)
+	require.NoError(t, err)
+	got, err := cat.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+	require.Len(t, got, 1000)
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	// Raw uncompacted descriptors hold >32 MB of ZoneMap strings; compacted + interned must stay tiny.
+	assert.Less(t, after.HeapAlloc, before.HeapAlloc+16<<20, "cold-loaded catalog heap should stay bounded")
+}
+
+// BenchmarkCatalogColdLoad measures cold-loading 500 writer commits with oversized ZoneMaps
+// in bounded memory (safe to run locally without high RAM use).
+func BenchmarkCatalogColdLoad(b *testing.B) {
+	ctx := b.Context()
+	store := buildBloatedCommitStore(b, 500, 8*1024)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		cat := catalog.NewWithRetention(store, "acme", 24*time.Hour)
+		if _, err := cat.Version(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func buildBloatedCommitStore(tb testing.TB, commits, strBytes int) storage.Store {
+	tb.Helper()
+	ctx := tb.Context()
+	now := time.Now().Truncate(time.Hour)
+	store := storage.NewFS(tb.TempDir())
+	huge := strings.Repeat("x", strBytes)
+	w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "node-a"})
+	for i := range commits {
+		d := desc(fmt.Sprintf("b%04d", i), "api", now.Add(-time.Minute), now)
+		d.ZoneMaps = segment.ZoneMaps{
+			"message": {Type: value.TypeString, Min: value.Value{String: huge}, Max: value.Value{String: huge}, PresentRows: 1},
+		}
+		require.NoError(tb, w.Append(ctx, d))
+	}
+	return store
 }

@@ -55,27 +55,70 @@ type aggGroupAcc struct {
 	nums   map[uint16]*AggNum
 }
 
-// BuildAgg builds per-minute partials from records and their hour footer. Returns nil when
-// the grouped cardinality exceeds len(records)/4 so high-cardinality hours keep the row path.
-func BuildAgg(records []Record, footer Footer) *AggPartials {
-	if len(records) == 0 {
+// AggBuilder folds records into per-minute partials one batch (e.g. one row group) at a
+// time so the compactor does not materialize an entire merged hour in memory at once.
+type AggBuilder struct {
+	dims, nums     []string
+	dimIdx, numIdx map[string]int
+	dimVals        []string
+	byKey          map[string]*aggGroupAcc
+	maxGroups      int
+	overflowed     bool
+}
+
+// NewAggBuilder initializes a streaming aggregate builder from footer for a segment of
+// totalRows rows; it returns nil when footer carries no eligible dimension columns.
+func NewAggBuilder(footer Footer, totalRows int) *AggBuilder {
+	if totalRows <= 0 {
 		return nil
 	}
-	dims, nums := aggColumns(footer, records)
+	dims, nums := aggColumnsFromFooter(footer)
 	if len(dims) == 0 {
 		return nil
 	}
-	dimIdx, numIdx := indexMap(dims), indexMap(nums)
-	byKey := map[string]*aggGroupAcc{}
-	dimVals := make([]string, len(dims))
-	maxGroups := len(records) / 4
+	return &AggBuilder{
+		dims:      dims,
+		nums:      nums,
+		dimIdx:    indexMap(dims),
+		numIdx:    indexMap(nums),
+		dimVals:   make([]string, len(dims)),
+		byKey:     map[string]*aggGroupAcc{},
+		maxGroups: totalRows / 4,
+	}
+}
 
+// Add folds records into the builder, returning false once grouped cardinality exceeds
+// totalRows/4 so the caller can stop reading remaining row groups early.
+func (b *AggBuilder) Add(records []Record) bool {
+	if b == nil || b.overflowed {
+		return false
+	}
 	for _, r := range records {
-		if !foldAggRecord(r, dimIdx, numIdx, dimVals, byKey, maxGroups) {
-			return nil
+		if !foldAggRecord(r, b.dimIdx, b.numIdx, b.dimVals, b.byKey, b.maxGroups) {
+			b.overflowed = true
+			b.byKey = nil
+			return false
 		}
 	}
-	return &AggPartials{Dimensions: dims, Numeric: nums, Groups: finalizeAggGroups(byKey)}
+	return true
+}
+
+// Build finalizes the accumulated partials, or returns nil if the builder overflowed or saw no rows.
+func (b *AggBuilder) Build() *AggPartials {
+	if b == nil || b.overflowed || len(b.byKey) == 0 {
+		return nil
+	}
+	return &AggPartials{Dimensions: b.dims, Numeric: b.nums, Groups: finalizeAggGroups(b.byKey)}
+}
+
+// BuildAgg builds per-minute partials from records and their hour footer. Returns nil when
+// the grouped cardinality exceeds len(records)/4 so high-cardinality hours keep the row path.
+func BuildAgg(records []Record, footer Footer) *AggPartials {
+	b := NewAggBuilder(footer, len(records))
+	if !b.Add(records) {
+		return nil
+	}
+	return b.Build()
 }
 
 func foldAggRecord(r Record, dimIdx, numIdx map[string]int, dimVals []string, byKey map[string]*aggGroupAcc, maxGroups int) bool {
@@ -134,23 +177,16 @@ func finalizeAggGroups(byKey map[string]*aggGroupAcc) []AggGroup {
 	return groups
 }
 
-func aggColumns(footer Footer, records []Record) (dims, nums []string) {
+func aggColumnsFromFooter(footer Footer) (dims, nums []string) {
 	dimSet := map[string]bool{ColService: true, ColHost: true}
 	numSet := map[string]bool{}
-	distinct := map[string]map[string]struct{}{}
 	for col, zm := range footer.ZoneMaps {
-		classifyAggCol(col, zm, footer, dimSet, numSet, distinct)
-	}
-	trackDistinctCols(records, distinct)
-	for col, seen := range distinct {
-		if len(seen) <= AggMaxDimCard {
-			dimSet[col] = true
-		}
+		classifyAggCol(col, zm, footer, dimSet, numSet)
 	}
 	return slices.Sorted(maps.Keys(dimSet)), slices.Sorted(maps.Keys(numSet))
 }
 
-func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[string]bool, distinct map[string]map[string]struct{}) {
+func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[string]bool) {
 	if col == ColMessage || col == ColTimestamp {
 		return
 	}
@@ -166,20 +202,7 @@ func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[st
 		return
 	}
 	if sk := footer.DistinctCounts[col]; sk != nil && sk.Estimate() <= AggMaxDimCard {
-		distinct[col] = map[string]struct{}{}
-	}
-}
-
-func trackDistinctCols(records []Record, distinct map[string]map[string]struct{}) {
-	if len(distinct) == 0 {
-		return
-	}
-	for _, r := range records {
-		for _, col := range r.Columns {
-			if seen, track := distinct[col.Name]; track && len(seen) <= AggMaxDimCard {
-				seen[value.Format(col.Type, col.Value)] = struct{}{}
-			}
-		}
+		dimSet[col] = true
 	}
 }
 
