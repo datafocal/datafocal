@@ -355,9 +355,10 @@ func (c *storeCatalog) load(ctx context.Context, table bool) error {
 	if err != nil {
 		return err
 	}
+	cutoff := c.cutoff()
 	c.mu.Lock()
 	for _, d := range commits {
-		c.add(entry{origin: origin{Seq: c.counts[""]}, D: d})
+		c.add(entry{origin: origin{Seq: c.counts[""]}, D: d}, cutoff)
 		c.counts[""]++
 	}
 	if len(keys) > 0 {
@@ -381,8 +382,9 @@ func (c *storeCatalog) apply(snap snapshot) {
 		}
 		return
 	}
+	cutoff := c.cutoff()
 	for _, e := range snap.Entries {
-		c.add(e)
+		c.add(e, cutoff)
 	}
 	c.counts, c.floors = maps.Collect(maps.All(snap.Counts)), maps.Collect(maps.All(snap.Floors))
 	c.table, c.loaded, c.bucket = snap.Writers, snap.V1, snap.Bucket
@@ -438,13 +440,12 @@ func (c *storeCatalog) superseded(id string, p pin) bool {
 	return slices.ContainsFunc(c.supersededBy[id], p.holds)
 }
 
-// add caches e, compacting its descriptor for memory and recording what it supersedes; callers hold c.mu.
-func (c *storeCatalog) add(e entry) {
-	if c.retention > 0 && !overlaps(e.D, selector.Window{From: c.cutoff()}) {
+// add caches an already-compacted entry and records what it supersedes; callers hold c.mu.
+func (c *storeCatalog) add(e entry, cutoff time.Time) {
+	if !cutoff.IsZero() && !overlaps(e.D, selector.Window{From: cutoff}) {
 		return
 	}
 	e.Writer = intern(e.Writer)
-	e.D = compactDescriptor(e.D)
 	c.entries = append(c.entries, e)
 	for _, id := range e.D.Supersedes {
 		c.supersededBy[id] = append(c.supersededBy[id], e.origin)
@@ -608,6 +609,9 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("catalog: read snapshot %s: %w", key, err)
 	}
 	if strings.HasPrefix(key, c.snapshotPrefix) {
+		for i := range snap.Entries {
+			snap.Entries[i].D = compactDescriptor(snap.Entries[i].D)
+		}
 		c.setSnapMeta(metaOf(key, snap))
 		return snap, nil
 	}
@@ -623,7 +627,7 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		v1.Floors = map[string]int{"": cmp.Or(snap.Floor, end)}
 	}
 	for i, d := range snap.Descriptors {
-		v1.Entries = append(v1.Entries, entry{origin: origin{Seq: snap.Base + i}, D: d})
+		v1.Entries = append(v1.Entries, entry{origin: origin{Seq: snap.Base + i}, D: compactDescriptor(d)})
 	}
 	c.setSnapMeta(metaOf(key, v1))
 	return v1, nil

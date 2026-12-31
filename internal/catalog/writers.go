@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/datafocal/datafocal/internal/segment"
 	"github.com/datafocal/datafocal/internal/storage"
 )
 
@@ -158,47 +159,54 @@ func (c *storeCatalog) readWriters(ctx context.Context) error {
 	// offset is read again from a server's whole-second date, so they are read in seq order:
 	// read by key, a commit keyed before the one ahead of it would be skipped, and its
 	// writer's every later one with it.
-	type listed struct {
-		key string
-		origin
-		ok bool
-	}
-	commits := make([]listed, len(keys))
+	commits := make([]listedCommit, len(keys))
 	for i, key := range keys {
 		o, ok := c.originOf(key)
-		commits[i] = listed{key, o, ok}
+		commits[i] = listedCommit{key, o, ok}
 	}
-	slices.SortStableFunc(commits, func(a, b listed) int { return cmp.Compare(a.Seq, b.Seq) })
+	slices.SortStableFunc(commits, func(a, b listedCommit) int { return cmp.Compare(a.Seq, b.Seq) })
 	counts := maps.Clone(c.counts)
-	var toRead []listed
-	var toReadKeys []string
+	var toRead []listedCommit
 	for _, l := range commits {
 		if !l.ok || l.Seq != counts[l.Writer] {
 			continue
 		}
 		toRead = append(toRead, l)
-		toReadKeys = append(toReadKeys, l.key)
 		counts[l.Writer]++
 	}
-	for start := 0; start < len(toRead); start += commitBatch {
-		end := min(start+commitBatch, len(toRead))
-		groups, err := c.readCommitGroups(ctx, toReadKeys[start:end])
+	cutoff := c.cutoff()
+	for batch := range slices.Chunk(toRead, commitBatch) {
+		batchKeys := make([]string, len(batch))
+		for i, l := range batch {
+			batchKeys[i] = l.key
+		}
+		groups, err := c.readCommitGroups(ctx, batchKeys)
 		if err != nil {
 			return err
 		}
-		c.mu.Lock()
-		for i, ds := range groups {
-			o := toRead[start+i].origin
-			for _, d := range ds {
-				c.add(entry{origin: o, D: d})
-			}
-			c.counts[o.Writer] = o.Seq + 1
-		}
-		c.mu.Unlock()
+		c.applyCommitBatch(batch, groups, cutoff)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	from := now.Add(-listSlack)
 	c.bucket, c.cursor = bucketOf(from), fmt.Sprintf("%s%s/%013d", c.writers, bucketOf(from), from.UnixMilli())
 	return nil
+}
+
+type listedCommit struct {
+	key string
+	origin
+	ok bool
+}
+
+func (c *storeCatalog) applyCommitBatch(batch []listedCommit, groups [][]segment.Descriptor, cutoff time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, ds := range groups {
+		o := batch[i].origin
+		for _, d := range ds {
+			c.add(entry{origin: o, D: d}, cutoff)
+		}
+		c.counts[o.Writer] = o.Seq + 1
+	}
 }
