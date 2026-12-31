@@ -180,22 +180,25 @@ func (c *storeCatalog) readWriters(ctx context.Context) error {
 		toReadKeys = append(toReadKeys, l.key)
 		counts[l.Writer]++
 	}
-	groups, err := c.readCommitGroups(ctx, toReadKeys)
-	if err != nil {
-		return err
-	}
-	var read []entry
-	for i, ds := range groups {
-		for _, d := range ds {
-			read = append(read, entry{origin: toRead[i].origin, D: d})
+	for start := 0; start < len(toRead); start += commitBatch {
+		end := min(start+commitBatch, len(toRead))
+		groups, err := c.readCommitGroups(ctx, toReadKeys[start:end])
+		if err != nil {
+			return err
 		}
+		c.mu.Lock()
+		for i, ds := range groups {
+			o := toRead[start+i].origin
+			for _, d := range ds {
+				c.add(entry{origin: o, D: d})
+			}
+			c.counts[o.Writer] = o.Seq + 1
+		}
+		c.mu.Unlock()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, e := range read {
-		c.add(e)
-	}
 	from := now.Add(-listSlack)
-	c.counts, c.bucket, c.cursor = counts, bucketOf(from), fmt.Sprintf("%s%s/%013d", c.writers, bucketOf(from), from.UnixMilli())
+	c.bucket, c.cursor = bucketOf(from), fmt.Sprintf("%s%s/%013d", c.writers, bucketOf(from), from.UnixMilli())
 	return nil
 }

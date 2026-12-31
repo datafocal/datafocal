@@ -440,6 +440,9 @@ func (c *storeCatalog) superseded(id string, p pin) bool {
 
 // add caches e, compacting its descriptor for memory and recording what it supersedes; callers hold c.mu.
 func (c *storeCatalog) add(e entry) {
+	if c.retention > 0 && !overlaps(e.D, selector.Window{From: c.cutoff()}) {
+		return
+	}
 	e.Writer = intern(e.Writer)
 	e.D = compactDescriptor(e.D)
 	c.entries = append(c.entries, e)
@@ -487,8 +490,12 @@ func compactDescriptor(d segment.Descriptor) segment.Descriptor {
 	return d
 }
 
-// commitReads bounds concurrent commit GETs during a cold load or catch-up.
-const commitReads = 32
+// commitReads bounds concurrent commit GETs during a cold load or catch-up, and
+// commitBatch bounds how many decoded commits are held before folding into the catalog.
+const (
+	commitReads = 32
+	commitBatch = 256
+)
 
 // readCommits appends the descriptors of the commits at keys to commits.
 func (c *storeCatalog) readCommits(ctx context.Context, commits []segment.Descriptor, keys []string) ([]segment.Descriptor, error) {
@@ -550,6 +557,9 @@ func (c *storeCatalog) readOneCommit(ctx context.Context, key string) ([]segment
 	ds, err := decodeCommit(body)
 	if err != nil {
 		return nil, fmt.Errorf("catalog: parse commit %s: %w", key, err)
+	}
+	for i := range ds {
+		ds[i] = compactDescriptor(ds[i])
 	}
 	return ds, nil
 }

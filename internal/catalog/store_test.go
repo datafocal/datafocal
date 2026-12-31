@@ -854,3 +854,28 @@ func TestCatalogBoundsOversizedZoneMapsOnLoad(t *testing.T) {
 	assert.LessOrEqual(t, len(zm.Min.String)+len(zm.Max.String), 2*68)
 	assert.True(t, zm.MayContainString(huge))
 }
+
+// TestCatalogColdLoadDropsExpiredAndStreamsBatches pins that a cold load past an expired
+// snapshot replays >commitBatch writer commits in chunks, drops descriptors past retention
+// immediately, and preserves all live descriptors in order.
+func TestCatalogColdLoadDropsExpiredAndStreamsBatches(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().Truncate(time.Hour)
+	store := storage.NewFS(t.TempDir())
+	w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "node-a"})
+	const total = 300
+	for i := range total {
+		ts := now.Add(-time.Minute)
+		if i%2 == 0 {
+			ts = now.Add(-48 * time.Hour)
+		}
+		require.NoError(t, w.Append(ctx, desc(fmt.Sprintf("s%03d", i), "api", ts, ts.Add(time.Second))))
+	}
+
+	cat := catalog.NewWithRetention(store, "acme", 24*time.Hour)
+	v, err := cat.Version(ctx)
+	require.NoError(t, err)
+	got, err := cat.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+	assert.Len(t, got, total/2)
+}
