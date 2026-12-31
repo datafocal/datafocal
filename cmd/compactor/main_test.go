@@ -22,7 +22,7 @@ func TestLoadConfig(t *testing.T) {
 	cfg, err := loadConfig([]string{"--root", "/flag", "--settle", "30s"})
 	require.NoError(t, err)
 	want := settings{Tenant: "local", Store: config.Store{Root: "/flag"}, Interval: config.Duration(time.Minute),
-		Settle: config.Duration(30 * time.Second), Lookback: config.Duration(24 * time.Hour), Window: config.Duration(5 * time.Minute),
+		Settle: config.Duration(30 * time.Second), Window: config.Duration(5 * time.Minute),
 		CatalogGrace: config.Duration(15 * time.Minute)}
 	want.Summary.SketchColumns = []string{"duration_ms", "trace_id"}
 	assert.Equal(t, want, cfg)

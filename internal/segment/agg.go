@@ -2,6 +2,7 @@ package segment
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -55,27 +56,35 @@ type aggGroupAcc struct {
 	nums   map[uint16]*AggNum
 }
 
-// BuildAgg builds per-minute partials from records and their hour footer. Returns nil when
-// the grouped cardinality exceeds len(records)/4 so high-cardinality hours keep the row path.
-func BuildAgg(records []Record, footer Footer) *AggPartials {
-	if len(records) == 0 {
-		return nil
+// BuildAgg streams row groups from rd into per-minute partials for loc/footer. Returns nil
+// when footer has no eligible dimensions or grouped cardinality exceeds totalRows/4 so
+// high-cardinality hours keep the row path.
+func BuildAgg(ctx context.Context, rd Reader, loc ObjectLocation, footer Footer, totalRows int) (*AggPartials, error) {
+	if totalRows <= 0 {
+		return nil, nil
 	}
-	dims, nums := aggColumns(footer, records)
+	dims, nums := aggColumnsFromFooter(footer)
 	if len(dims) == 0 {
-		return nil
+		return nil, nil
 	}
 	dimIdx, numIdx := indexMap(dims), indexMap(nums)
-	byKey := map[string]*aggGroupAcc{}
 	dimVals := make([]string, len(dims))
-	maxGroups := len(records) / 4
-
-	for _, r := range records {
-		if !foldAggRecord(r, dimIdx, numIdx, dimVals, byKey, maxGroups) {
-			return nil
+	byKey, maxGroups := map[string]*aggGroupAcc{}, totalRows/4
+	for g := range footer.RowGroups {
+		records, _, err := rd.RowGroupRecords(ctx, loc, footer, g)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range records {
+			if !foldAggRecord(r, dimIdx, numIdx, dimVals, byKey, maxGroups) {
+				return nil, nil
+			}
 		}
 	}
-	return &AggPartials{Dimensions: dims, Numeric: nums, Groups: finalizeAggGroups(byKey)}
+	if len(byKey) == 0 {
+		return nil, nil
+	}
+	return &AggPartials{Dimensions: dims, Numeric: nums, Groups: finalizeAggGroups(byKey)}, nil
 }
 
 func foldAggRecord(r Record, dimIdx, numIdx map[string]int, dimVals []string, byKey map[string]*aggGroupAcc, maxGroups int) bool {
@@ -134,23 +143,16 @@ func finalizeAggGroups(byKey map[string]*aggGroupAcc) []AggGroup {
 	return groups
 }
 
-func aggColumns(footer Footer, records []Record) (dims, nums []string) {
+func aggColumnsFromFooter(footer Footer) (dims, nums []string) {
 	dimSet := map[string]bool{ColService: true, ColHost: true}
 	numSet := map[string]bool{}
-	distinct := map[string]map[string]struct{}{}
 	for col, zm := range footer.ZoneMaps {
-		classifyAggCol(col, zm, footer, dimSet, numSet, distinct)
-	}
-	trackDistinctCols(records, distinct)
-	for col, seen := range distinct {
-		if len(seen) <= AggMaxDimCard {
-			dimSet[col] = true
-		}
+		classifyAggCol(col, zm, footer, dimSet, numSet)
 	}
 	return slices.Sorted(maps.Keys(dimSet)), slices.Sorted(maps.Keys(numSet))
 }
 
-func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[string]bool, distinct map[string]map[string]struct{}) {
+func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[string]bool) {
 	if col == ColMessage || col == ColTimestamp {
 		return
 	}
@@ -166,20 +168,7 @@ func classifyAggCol(col string, zm ZoneMap, footer Footer, dimSet, numSet map[st
 		return
 	}
 	if sk := footer.DistinctCounts[col]; sk != nil && sk.Estimate() <= AggMaxDimCard {
-		distinct[col] = map[string]struct{}{}
-	}
-}
-
-func trackDistinctCols(records []Record, distinct map[string]map[string]struct{}) {
-	if len(distinct) == 0 {
-		return
-	}
-	for _, r := range records {
-		for _, col := range r.Columns {
-			if seen, track := distinct[col.Name]; track && len(seen) <= AggMaxDimCard {
-				seen[value.Format(col.Type, col.Value)] = struct{}{}
-			}
-		}
+		dimSet[col] = true
 	}
 }
 

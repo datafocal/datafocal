@@ -355,9 +355,10 @@ func (c *storeCatalog) load(ctx context.Context, table bool) error {
 	if err != nil {
 		return err
 	}
+	cutoff := c.cutoff()
 	c.mu.Lock()
 	for _, d := range commits {
-		c.add(entry{origin: origin{Seq: c.counts[""]}, D: d})
+		c.add(entry{origin: origin{Seq: c.counts[""]}, D: d}, cutoff)
 		c.counts[""]++
 	}
 	if len(keys) > 0 {
@@ -381,8 +382,9 @@ func (c *storeCatalog) apply(snap snapshot) {
 		}
 		return
 	}
+	cutoff := c.cutoff()
 	for _, e := range snap.Entries {
-		c.add(e)
+		c.add(e, cutoff)
 	}
 	c.counts, c.floors = maps.Collect(maps.All(snap.Counts)), maps.Collect(maps.All(snap.Floors))
 	c.table, c.loaded, c.bucket = snap.Writers, snap.V1, snap.Bucket
@@ -438,57 +440,56 @@ func (c *storeCatalog) superseded(id string, p pin) bool {
 	return slices.ContainsFunc(c.supersededBy[id], p.holds)
 }
 
-// add caches e, compacting its descriptor for memory and recording what it supersedes; callers hold c.mu.
-func (c *storeCatalog) add(e entry) {
-	e.Writer = intern(e.Writer)
-	e.D = compactDescriptor(e.D)
+// add caches an already-compacted entry and records what it supersedes; callers hold c.mu.
+func (c *storeCatalog) add(e entry, cutoff time.Time) {
+	if !cutoff.IsZero() && !overlaps(e.D, selector.Window{From: cutoff}) {
+		return
+	}
+	e.Writer = unique.Make(e.Writer).Value()
 	c.entries = append(c.entries, e)
 	for _, id := range e.D.Supersedes {
 		c.supersededBy[id] = append(c.supersededBy[id], e.origin)
 	}
 }
 
-func intern(s string) string {
-	if s == "" {
-		return ""
-	}
-	return unique.Make(s).Value()
-}
-
 // compactDescriptor bounds oversized zone-map strings from older commits and interns
 // repeated metadata strings so thousands of cached descriptors share their backing memory.
 func compactDescriptor(d segment.Descriptor) segment.Descriptor {
-	d.Stream.Service = intern(d.Stream.Service)
+	d.Stream.Service = unique.Make(d.Stream.Service).Value()
 	if len(d.Stream.Labels) > 0 {
 		labels := make(map[string]string, len(d.Stream.Labels))
 		for k, v := range d.Stream.Labels {
-			labels[intern(k)] = intern(v)
+			labels[unique.Make(k).Value()] = unique.Make(v).Value()
 		}
 		d.Stream.Labels = labels
 	}
 	for i, s := range d.Services {
-		d.Services[i] = intern(s)
+		d.Services[i] = unique.Make(s).Value()
 	}
 	for i, p := range d.PatternIDs {
-		d.PatternIDs[i] = intern(p)
+		d.PatternIDs[i] = unique.Make(p).Value()
 	}
 	if len(d.ZoneMaps) > 0 {
 		zms := make(segment.ZoneMaps, len(d.ZoneMaps))
 		for k, zm := range d.ZoneMaps {
 			zm = zm.Bounded()
 			if zm.Type.Scalar() == value.TypeString {
-				zm.Min.String = intern(zm.Min.String)
-				zm.Max.String = intern(zm.Max.String)
+				zm.Min.String = unique.Make(zm.Min.String).Value()
+				zm.Max.String = unique.Make(zm.Max.String).Value()
 			}
-			zms[intern(k)] = zm
+			zms[unique.Make(k).Value()] = zm
 		}
 		d.ZoneMaps = zms
 	}
 	return d
 }
 
-// commitReads bounds concurrent commit GETs during a cold load or catch-up.
-const commitReads = 32
+// commitReads bounds concurrent commit GETs during a cold load or catch-up, and
+// commitBatch bounds how many decoded commits are held before folding into the catalog.
+const (
+	commitReads = 32
+	commitBatch = 256
+)
 
 // readCommits appends the descriptors of the commits at keys to commits.
 func (c *storeCatalog) readCommits(ctx context.Context, commits []segment.Descriptor, keys []string) ([]segment.Descriptor, error) {
@@ -551,6 +552,9 @@ func (c *storeCatalog) readOneCommit(ctx context.Context, key string) ([]segment
 	if err != nil {
 		return nil, fmt.Errorf("catalog: parse commit %s: %w", key, err)
 	}
+	for i := range ds {
+		ds[i] = compactDescriptor(ds[i])
+	}
 	return ds, nil
 }
 
@@ -598,6 +602,9 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("catalog: read snapshot %s: %w", key, err)
 	}
 	if strings.HasPrefix(key, c.snapshotPrefix) {
+		for i := range snap.Entries {
+			snap.Entries[i].D = compactDescriptor(snap.Entries[i].D)
+		}
 		c.setSnapMeta(metaOf(key, snap))
 		return snap, nil
 	}
@@ -613,7 +620,7 @@ func (c *storeCatalog) loadSnapshot(ctx context.Context) (snapshot, error) {
 		v1.Floors = map[string]int{"": cmp.Or(snap.Floor, end)}
 	}
 	for i, d := range snap.Descriptors {
-		v1.Entries = append(v1.Entries, entry{origin: origin{Seq: snap.Base + i}, D: d})
+		v1.Entries = append(v1.Entries, entry{origin: origin{Seq: snap.Base + i}, D: compactDescriptor(d)})
 	}
 	c.setSnapMeta(metaOf(key, v1))
 	return v1, nil

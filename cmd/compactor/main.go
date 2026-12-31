@@ -121,7 +121,7 @@ func loop(ctx context.Context, pass func(context.Context, time.Time) error, inte
 // names, the environment (DATAFOCAL_*) and args over the defaults.
 func loadConfig(args []string) (settings, error) {
 	cfg := settings{Tenant: "local", Interval: config.Duration(time.Minute), Settle: config.Duration(2 * time.Minute),
-		Lookback: config.Duration(24 * time.Hour), Window: config.Duration(5 * time.Minute), CatalogGrace: config.Duration(catalog.DefaultGrace)}
+		Window: config.Duration(5 * time.Minute), CatalogGrace: config.Duration(catalog.DefaultGrace)}
 	flags := flag.NewFlagSet("compactor", flag.ContinueOnError)
 	cfg.Bind(flags)
 	flags.Var(&cfg.Interval, "interval", "how often a pass starts, such as 5m")
