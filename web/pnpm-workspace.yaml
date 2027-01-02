@@ -5,3 +5,5 @@ onlyBuiltDependencies: []
 minimumReleaseAge: 4320
 # @swc/core's postinstall only checks for its prebuilt binary, which installs without it.
 ignoredBuiltDependencies: ["@swc/core"]
+overrides:
+  "ws@>=8.0.0 <8.23.4": ">=8.23.4"
