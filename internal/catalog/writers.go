@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"path"
@@ -175,6 +176,8 @@ func (c *storeCatalog) readWriters(ctx context.Context) error {
 		counts[l.Writer]++
 	}
 	cutoff := c.cutoff()
+	cold := c.loadedAt.IsZero() && c.retention > 0
+	var dropped int
 	for batch := range slices.Chunk(toRead, commitBatch) {
 		batchKeys := make([]string, len(batch))
 		for i, l := range batch {
@@ -184,13 +187,25 @@ func (c *storeCatalog) readWriters(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		c.applyCommitBatch(batch, groups, cutoff)
+		dropped += c.applyCommitBatch(batch, groups, cutoff, cold)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.finishWriterLoad(ctx, cold, len(toRead), dropped)
 	from := now.Add(-listSlack)
 	c.bucket, c.cursor = bucketOf(from), fmt.Sprintf("%s%s/%013d", c.writers, bucketOf(from), from.UnixMilli())
 	return nil
+}
+
+func (c *storeCatalog) finishWriterLoad(ctx context.Context, cold bool, commits, dropped int) {
+	if dropped > 0 {
+		for w, n := range c.counts {
+			c.floors[w] = max(c.floors[w], n)
+		}
+	}
+	if cold && commits > 0 {
+		slog.Default().InfoContext(ctx, "catalog cold load", "commits", commits, "live_entries", len(c.entries), "dropped_superseded", dropped)
+	}
 }
 
 type listedCommit struct {
@@ -199,14 +214,46 @@ type listedCommit struct {
 	ok bool
 }
 
-func (c *storeCatalog) applyCommitBatch(batch []listedCommit, groups [][]segment.Descriptor, cutoff time.Time) {
+func (c *storeCatalog) applyCommitBatch(batch []listedCommit, groups [][]segment.Descriptor, cutoff time.Time, cold bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var dropped int
+	var hadSupersedes bool
 	for i, ds := range groups {
 		o := batch[i].origin
 		for _, d := range ds {
+			if cold && len(c.supersededBy[d.ID]) > 0 {
+				delete(c.supersededBy, d.ID)
+				dropped++
+				continue
+			}
 			c.add(entry{origin: o, D: d}, cutoff)
+			if len(d.Supersedes) > 0 {
+				hadSupersedes = true
+			}
 		}
 		c.counts[o.Writer] = o.Seq + 1
 	}
+	if cold && hadSupersedes {
+		dropped += c.pruneSupersededLocked()
+	}
+	return dropped
+}
+
+// pruneSupersededLocked removes entries already superseded during a cold load so dead raw
+// descriptors do not accumulate in RAM until collect runs. Callers hold c.mu.
+func (c *storeCatalog) pruneSupersededLocked() int {
+	kept := c.entries[:0]
+	var dropped int
+	for _, e := range c.entries {
+		if len(c.supersededBy[e.D.ID]) > 0 {
+			delete(c.supersededBy, e.D.ID)
+			dropped++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	clear(c.entries[len(kept):])
+	c.entries = kept
+	return dropped
 }

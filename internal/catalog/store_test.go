@@ -1023,3 +1023,60 @@ func BenchmarkCatalog1000Collectors30Days(b *testing.B) {
 		}
 	}
 }
+
+// TestCatalogColdLoadPrunesSupersededIncrementally pins that cold-loading a backlog of
+// wide-schema raw commits superseded by hourly merges drops dead raw descriptors as batches
+// are applied instead of holding all of them in RAM until the load finishes.
+func TestCatalogColdLoadPrunesSupersededIncrementally(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Hour)
+	store := storage.NewFS(t.TempDir())
+	rawWriter := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "node-1"})
+	compWriter := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "compactor"})
+
+	wideZM := func(i int) segment.ZoneMaps {
+		zms := make(segment.ZoneMaps, 40)
+		for c := range 40 {
+			val := fmt.Sprintf("v-%d-%d", c, i)
+			zms[fmt.Sprintf("col_%02d", c)] = segment.ZoneMap{
+				Type: value.TypeString, Min: value.Value{String: val}, Max: value.Value{String: val}, PresentRows: 1,
+			}
+		}
+		return zms
+	}
+
+	const (
+		hours      = 20
+		rawPerHour = 100 // 2,000 raw commits total (100x more than merged)
+	)
+	for h := range hours {
+		base := now.Add(-time.Duration(hours-h) * time.Hour)
+		var superseded []string
+		for r := range rawPerHour {
+			id := fmt.Sprintf("raw-%02d-%03d", h, r)
+			d := desc(id, "api", base.Add(time.Duration(r)*time.Second), base.Add(time.Duration(r+1)*time.Second))
+			d.ZoneMaps = wideZM(h*rawPerHour + r)
+			require.NoError(t, rawWriter.Append(ctx, d))
+			superseded = append(superseded, id)
+		}
+		merged := desc(fmt.Sprintf("hour-%02d", h), "api", base, base.Add(time.Hour))
+		merged.Supersedes = superseded
+		merged.ZoneMaps = wideZM(h)
+		require.NoError(t, compWriter.Append(ctx, merged))
+	}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	cat := catalog.NewWithRetention(store, "acme", 48*time.Hour)
+	v, err := cat.Version(ctx)
+	require.NoError(t, err)
+	live, err := cat.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+	assert.Len(t, live, hours)
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	assert.Less(t, after.HeapAlloc, before.HeapAlloc+16<<20, "superseded raw descriptors should not stay in live heap")
+}
