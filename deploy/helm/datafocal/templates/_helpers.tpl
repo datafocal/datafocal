@@ -141,8 +141,8 @@ metadata:
 {{- $tenant := default "local" .Values.tenant -}}
 {{- $l := .Values.minio.lifecycle -}}
 {{- $rules := list -}}
-{{- range $tier := list "raw" "window" -}}
-{{- $rules = append $rules (dict "ID" $tier "Status" "Enabled" "Filter" (dict "Prefix" (printf "%s/%s/" $tenant $tier)) "Expiration" (dict "Days" (int $l.unmergedDays))) -}}
+{{- range $tier := list "raw" "window" "alerts/claims" "alerts/leases" -}}
+{{- $rules = append $rules (dict "ID" (replace "/" "-" $tier) "Status" "Enabled" "Filter" (dict "Prefix" (printf "%s/%s/" $tenant $tier)) "Expiration" (dict "Days" (int $l.unmergedDays))) -}}
 {{- end -}}
 {{- with include "datafocal.retentionDays" . -}}
 {{- $rules = append $rules (dict "ID" "hour" "Status" "Enabled" "Filter" (dict "Prefix" (printf "%s/hour/" $tenant)) "Expiration" (dict "Days" (int .))) -}}

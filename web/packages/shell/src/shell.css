@@ -301,14 +301,19 @@
   background: var(--accent);
 }
 
-.top > .badge {
+.top-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.top .badge {
   padding: 2px 9px;
   border-radius: 9px;
   font-size: 12px;
   color: var(--ink-2);
   background: var(--raise);
 }
-.top > .badge.firing {
+.top .badge.firing {
   color: var(--err);
   background: var(--err-soft);
 }

@@ -73,6 +73,10 @@ const routes: Route[] = [
     view: lazy(async () => ({ default: (await import("@datafocal/view-slos")).SLOsView })),
   },
   {
+    path: "/ui/alerts",
+    view: lazy(async () => ({ default: (await import("@datafocal/view-slos")).AlertsView })),
+  },
+  {
     path: "/ui/views",
     view: lazy(async () => ({ default: (await import("@datafocal/view-views")).ViewsView })),
   },

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/datafocal/datafocal/internal/alert"
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/config"
 	"github.com/datafocal/datafocal/internal/querier"
@@ -64,6 +65,26 @@ type QuerierConfig struct {
 	// Definitions is where the SLO definitions are read from and saved to.
 	Definitions DefinitionsSettings `json:"definitions"`
 	SLO         SLOSettings         `json:"slo"`
+	Alerts      AlertsSettings      `json:"alerts"`
+}
+
+// AlertsSettings configures alert evaluation, secret resolution and deep links.
+type AlertsSettings struct {
+	Disabled     bool            `json:"disabled" envconfig:"DISABLED"`
+	SecretsDir   string          `json:"secrets_dir" envconfig:"SECRETS_DIR"`
+	ExternalURL  string          `json:"external_url" envconfig:"EXTERNAL_URL"`
+	EvalInterval config.Duration `json:"eval_interval" envconfig:"EVAL_INTERVAL"`
+}
+
+// Config resolves the settings into the alert engine's config for tenant.
+func (a AlertsSettings) Config(tenant string) alert.Config {
+	return alert.Config{
+		Tenant:       tenant,
+		ExternalURL:  a.ExternalURL,
+		SecretsDir:   a.SecretsDir,
+		EvalInterval: time.Duration(a.EvalInterval),
+		Disabled:     a.Disabled,
+	}
 }
 
 // DefinitionsSettings is where SLO and View definitions are read from and saved to.
@@ -113,6 +134,7 @@ func DefaultQuerierConfig() QuerierConfig {
 		IdleTimeout:  config.Duration(2 * time.Minute),
 		SLO: SLOSettings{FineHorizon: config.Duration(slo.DefaultFineHorizon), MaxSeries: slo.DefaultMaxSeries,
 			MaxGroups: slo.DefaultMaxGroups, BackfillBytes: slo.DefaultBackfillBytes},
+		Alerts: AlertsSettings{EvalInterval: config.Duration(alert.DefaultEvalInterval)},
 	}
 	cfg.Derived, cfg.Tables = querier.DefaultDerived()
 	return cfg

@@ -53,11 +53,18 @@ type (
 		}
 	}
 	policySpec struct {
-		AlertWhenNoData bool
-		Conditions      []struct {
+		AlertWhenNoData    bool
+		AlertWhenResolved  bool
+		AlertWhenBreaching bool
+		Conditions         []struct {
 			ConditionRef string
 			Metadata     meta
 			Spec         conditionSpec
+		}
+		NotificationTargets []struct {
+			TargetRef string
+			Metadata  meta
+			Spec      map[string]any
 		}
 	}
 	conditionSpec struct {
@@ -103,8 +110,12 @@ func compile(docs, dir []Document, limits Limits) ([]Document, []Error) {
 		switch {
 		case d.Kind == kindSLO && d.Raw["apiVersion"] == apiVersion:
 			d.SLO, err = compileSLO(d, index, limits)
+		case d.Kind == kindTarget && d.Raw["apiVersion"] == apiVersion:
+			d.Target, err = compileTarget(d)
 		case d.Kind == kindView && d.Raw["apiVersion"] == viewAPIVersion:
 			d.View, err = compileView(d, index)
+		case d.Kind == kindAlertRule && d.Raw["apiVersion"] == viewAPIVersion:
+			d.AlertRule, err = compileAlertRule(d, index, limits)
 		}
 		if err != nil {
 			err.Path, err.Name = d.Path, d.Name
@@ -132,6 +143,11 @@ func compileSLO(d Document, index map[string]Document, limits Limits) (*SLO, *Er
 	s := &SLO{Name: d.Name, Service: spec.Service, Method: cmp.Or(spec.BudgetingMethod, Occurrences),
 		GroupBy:    doc.Metadata.Annotations[annotationPrefix+"group-by"],
 		DistinctBy: doc.Metadata.Annotations[annotationPrefix+"distinct-by"]}
+	scope, serr := alertScopeOf(doc.Metadata.Annotations[annotationPrefix+"alert-scope"])
+	if serr != nil {
+		return nil, serr
+	}
+	s.AlertScope = scope
 	if len(spec.TimeWindow) != 1 {
 		return nil, invalid("spec.timeWindow", "needs exactly one window")
 	}
@@ -406,24 +422,28 @@ func queryFault(q selector.Query, text string, metricQuery bool) string {
 }
 
 func compilePolicy(name string, spec policySpec, field string, index map[string]Document, limits Limits) (Policy, *Error) {
-	p := Policy{Name: name, AlertWhenNoData: spec.AlertWhenNoData}
+	p := Policy{Name: name, AlertWhenNoData: spec.AlertWhenNoData,
+		AlertWhenResolved: spec.AlertWhenResolved, AlertWhenBreaching: spec.AlertWhenBreaching}
 	for i, ref := range spec.Conditions {
-		field, m, c := fmt.Sprintf("%s.conditions[%d]", field, i), ref.Metadata, ref.Spec
+		cfield, m, c := fmt.Sprintf("%s.conditions[%d]", field, i), ref.Metadata, ref.Spec
 		if ref.ConditionRef != "" {
 			doc, err := resolve[struct {
 				Metadata meta
 				Spec     conditionSpec
-			}](index, "AlertCondition", ref.ConditionRef, field+".conditionRef")
+			}](index, "AlertCondition", ref.ConditionRef, cfield+".conditionRef")
 			if err != nil {
 				return p, err
 			}
 			m, c = doc.Metadata, doc.Spec
 		}
-		cond, err := compileCondition(m, c, field+".condition", limits)
+		cond, err := compileCondition(m, c, cfield+".condition", limits)
 		if err != nil {
 			return p, err
 		}
 		p.Conditions = append(p.Conditions, cond)
+	}
+	if err := compilePolicyTargets(&p, spec, field, index); err != nil {
+		return p, err
 	}
 	return p, nil
 }

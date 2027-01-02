@@ -1,0 +1,55 @@
+{
+  "data": {
+    "alerts": [
+      {
+        "fingerprint": "fdfab524d7c4eafe",
+        "source": "rule",
+        "name": "gateway-5xx",
+        "severity": "page",
+        "state": "firing",
+        "since": "2026-07-18T14:10:00Z",
+        "value": 582,
+        "threshold": 1,
+        "op": "gte",
+        "query": "sum(count_over_time({service=\"gateway\"} | status\u003e=500 [5m]))",
+        "targets": [
+          "ops-slack"
+        ],
+        "deliveries": [
+          {
+            "target": "ops-slack",
+            "kind": "slack",
+            "status": "misconfigured",
+            "last_attempt_at": "2026-07-18T14:10:00Z",
+            "last_error": "missing secret \"ops-slack-webhook\" (set DATAFOCAL_ALERT_SECRET_OPS_SLACK_WEBHOOK or mount secret file)"
+          }
+        ]
+      }
+    ],
+    "targets": [
+      {
+        "name": "ops-slack",
+        "display_name": "Ops Slack",
+        "kind": "slack",
+        "status": "misconfigured",
+        "secret_ref": "ops-slack-webhook",
+        "missing_secret": true,
+        "last_error": "missing secret \"ops-slack-webhook\" (set DATAFOCAL_ALERT_SECRET_OPS_SLACK_WEBHOOK or mount secret file)"
+      }
+    ],
+    "delivery_errors": 1,
+    "evaluated_at": "2026-07-18T14:10:00Z",
+    "writable": true
+  },
+  "meta": {
+    "snapshot": "e370.s0",
+    "coverage": 1,
+    "approx": false,
+    "cost": {
+      "gets": 0,
+      "bytes_read": 0
+    },
+    "token_estimate": 220,
+    "definitions": "98cf330a1ddd6e27"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "data": {
+    "result": {
+      "target": "ops-slack",
+      "kind": "slack",
+      "ok": false,
+      "error": "missing secret \"ops-slack-webhook\" (set DATAFOCAL_ALERT_SECRET_OPS_SLACK_WEBHOOK or mount secret file)",
+      "duration_ms": 0
+    }
+  },
+  "meta": {
+    "snapshot": "e370.s0",
+    "coverage": 1,
+    "approx": false,
+    "cost": {
+      "gets": 0,
+      "bytes_read": 0
+    },
+    "token_estimate": 48,
+    "definitions": "98cf330a1ddd6e27"
+  }
+}

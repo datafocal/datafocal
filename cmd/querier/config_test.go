@@ -36,6 +36,7 @@ func TestQuerierConfig_Defaults(t *testing.T) {
 		WriteTimeout:   config.Duration(6 * time.Minute),
 		IdleTimeout:    config.Duration(2 * time.Minute),
 		SLO:            SLOSettings{FineHorizon: config.Duration(24 * time.Hour), MaxSeries: 2000, MaxGroups: 500, BackfillBytes: 256 << 20},
+		Alerts:         AlertsSettings{EvalInterval: config.Duration(time.Minute)},
 	}
 	want.Derived, want.Tables = querier.DefaultDerived()
 	assert.Equal(t, want, DefaultQuerierConfig())
@@ -80,12 +81,16 @@ func TestQuerierConfig_EnvOverridesFile(t *testing.T) {
 	t.Setenv("DATAFOCAL_DEFINITIONS_DIR", "/definitions")
 	t.Setenv("DATAFOCAL_DEFINITIONS_STORE", "true")
 	t.Setenv("DATAFOCAL_SLO_MAX_GROUPS", "50")
+	t.Setenv("DATAFOCAL_ALERTS_SECRETS_DIR", "/etc/datafocal/alert-secrets")
+	t.Setenv("DATAFOCAL_ALERTS_EXTERNAL_URL", "https://df.example.com")
 
 	cfg, err := fromFile(t, file)
 	require.NoError(t, err)
 	assert.Equal(t, "env-tenant", cfg.Tenant)
 	assert.Equal(t, DefinitionsSettings{Dir: "/definitions", Store: true}, cfg.Definitions)
 	assert.Equal(t, 50, cfg.SLO.MaxGroups)
+	assert.Equal(t, "/etc/datafocal/alert-secrets", cfg.Alerts.SecretsDir)
+	assert.Equal(t, "https://df.example.com", cfg.Alerts.ExternalURL)
 	assert.Equal(t, config.Duration(60*time.Second), cfg.Summary.BinWidth)
 	assert.Equal(t, storage.S3Config{Endpoint: "minio:9000", Bucket: "segments"}, cfg.S3)
 }

@@ -29,6 +29,8 @@ type ListSLOsResponse struct {
 	Total int `json:"total"`
 	// Writable is whether import_definitions can save into the definitions directory.
 	Writable bool `json:"writable"`
+	// DeliveryErrors is the number of notification targets currently failing or misconfigured.
+	DeliveryErrors int `json:"delivery_errors,omitempty"`
 }
 
 // SLOStatusRequest asks for one SLO's, or one of its groups', page over TimeRange, its window by default.
@@ -143,6 +145,7 @@ func (t toolSet) ListSLOs(ctx context.Context, req ListSLOsRequest) (query.Envel
 			resp.SLOs[i].BudgetTrend = nil
 		}
 	}
+	t.attachListDeliveries(ctx, &resp)
 	coverage := 1.0
 	for _, st := range resp.SLOs {
 		if st.State != slo.StateUnbound {
@@ -165,6 +168,11 @@ func (t toolSet) SLOStatus(ctx context.Context, req SLOStatusRequest) (query.Env
 	detail, err := t.SLOs.Detail(ctx, snap.catalog, req.Name, req.Group, resolved.Window)
 	if err != nil {
 		return query.Envelope[SLOStatusResponse]{}, err
+	}
+	if t.Alerts != nil {
+		if alertSnap, err := t.Alerts.Status(ctx); err == nil {
+			attachSLODeliveries(&detail.Status, alertSnap.Alerts)
+		}
 	}
 	coverage := detail.Coverage
 	if detail.State == slo.StateUnbound {

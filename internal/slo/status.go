@@ -69,10 +69,23 @@ type ConditionStatus struct {
 	Since     *time.Time `json:"since,omitempty"`
 	Threshold float64    `json:"threshold"`
 	// Lookback and ShortWindow are the condition's two windows, as 1h or 5m.
-	Lookback      string   `json:"lookback"`
-	ShortWindow   string   `json:"short_window,omitempty"`
-	BurnRate      *float64 `json:"burn_rate,omitempty"`
-	ShortBurnRate *float64 `json:"short_burn_rate,omitempty"`
+	Lookback      string              `json:"lookback"`
+	ShortWindow   string              `json:"short_window,omitempty"`
+	BurnRate      *float64            `json:"burn_rate,omitempty"`
+	ShortBurnRate *float64            `json:"short_burn_rate,omitempty"`
+	Targets       []string            `json:"targets,omitempty"`
+	Deliveries    []ConditionDelivery `json:"deliveries,omitempty"`
+}
+
+// ConditionDelivery is one notification target's delivery state for an alert condition.
+type ConditionDelivery struct {
+	Target              string     `json:"target"`
+	Kind                string     `json:"kind,omitempty"`
+	Status              string     `json:"status" jsonschema:"delivered|failing|misconfigured|pending"`
+	LastAttemptAt       *time.Time `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitempty"`
 }
 
 // Detail is one SLO's, or one group's, status with its series over a range.

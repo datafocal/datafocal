@@ -28,6 +28,12 @@ const (
 	annotationPrefix = "datafocal/"
 	nativeSource     = "DataFocal"
 	kindSLO          = "SLO"
+	kindTarget       = "AlertNotificationTarget"
+	kindAlertRule    = "AlertRule"
+	// AlertScopeOverall, AlertScopePerGroup and AlertScopeBoth are the datafocal/alert-scope values.
+	AlertScopeOverall  = "overall"
+	AlertScopePerGroup = "per-group"
+	AlertScopeBoth     = "both"
 	// FormatYAML and FormatJSON are the formats Format writes.
 	FormatYAML = "yaml"
 	FormatJSON = "json"
@@ -36,9 +42,11 @@ const (
 // Document is one definition as its file holds it, normalized.
 type Document struct {
 	Kind, Name, Path, Version string
-	// SLO is set for kind SLO, and View for an datafocal/v1 View.
-	SLO  *SLO
-	View *View
+	// SLO, Target, View and AlertRule are set for their respective document kinds.
+	SLO       *SLO
+	Target    *NotificationTarget
+	View      *View
+	AlertRule *AlertRule
 	// Raw is the normalized document.
 	Raw map[string]any
 	// Notes are the rewrites a Loki conversion made.
@@ -59,6 +67,8 @@ type SLO struct {
 	// Total and Good or Bad are a ratio's log queries; Metric is a threshold's metric query.
 	Total, Good, Bad, Metric *selector.Query
 	GroupBy                  string
+	// AlertScope is whether a grouped SLO alerts overall, per-group or both; overall by default.
+	AlertScope string
 	// DistinctBy names the field an event is one of, so lines repeating an event, as a
 	// transcript repeats a model call's usage on each of its blocks, count it once.
 	DistinctBy string
@@ -106,11 +116,15 @@ func (w Window) Length(at time.Time) time.Duration {
 	return w.Duration
 }
 
-// Policy is an alert policy's conditions.
+// Policy is an alert policy's conditions and notification targets.
 type Policy struct {
-	Name            string
-	AlertWhenNoData bool
-	Conditions      []Condition
+	Name               string
+	AlertWhenNoData    bool
+	AlertWhenResolved  bool
+	AlertWhenBreaching bool
+	Conditions         []Condition
+	Targets            []string
+	InlineTargets      []NotificationTarget
 }
 
 // Condition holds when the burn rate meets Op Threshold over both Lookback and Short.
@@ -231,6 +245,9 @@ func normalized(v any, path string) (Document, *Error) {
 	}
 	if h.APIVersion == viewAPIVersion && doc.Kind == kindView {
 		normalizeView(raw)
+	}
+	if h.APIVersion == viewAPIVersion && doc.Kind == kindAlertRule {
+		normalizeAlertRule(raw)
 	}
 	b, _ := json.Marshal(raw)
 	sum := sha256.Sum256(b)

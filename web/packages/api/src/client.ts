@@ -27,6 +27,8 @@ export interface Requests {
   export_definitions: tools.ExportDefinitionsRequest;
   list_views: tools.ListViewsRequest;
   get_view: tools.GetViewRequest;
+  list_alerts: tools.ListAlertsRequest;
+  test_alert_target: tools.TestAlertTargetRequest;
 }
 
 export interface Responses {
@@ -53,6 +55,8 @@ export interface Responses {
   export_definitions: tools.ExportDefinitionsResponse;
   list_views: tools.ListViewsResponse;
   get_view: tools.GetViewResponse;
+  list_alerts: tools.ListAlertsResponse;
+  test_alert_target: tools.TestAlertTargetResponse;
 }
 
 export type ToolName = keyof Requests;

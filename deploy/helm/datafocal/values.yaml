@@ -164,6 +164,11 @@ querier:
     existingConfigMap: ""
     # An image with the files at /definitions (make definitions-image); needs the ImageVolume feature.
     image: ""
+  # Alert delivery settings. Secrets never live in S3 definitions; mount a Secret whose keys
+  # match each AlertNotificationTarget's secretRef (or set DATAFOCAL_ALERT_SECRET_* env vars).
+  alerts:
+    existingSecret: ""
+    externalUrl: ""
   service:
     type: ClusterIP
     port: 8080

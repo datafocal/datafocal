@@ -101,7 +101,7 @@ export function extend(base: readonly Route[], extra: readonly Route[]): Route[]
   return [...extra, ...base.filter((r) => !extra.some((e) => e.path === r.path))];
 }
 
-export type View = "ai" | "logs" | "graph" | "trace" | "resources" | "slos" | "views";
+export type View = "ai" | "logs" | "graph" | "trace" | "resources" | "slos" | "alerts" | "views";
 
 export type Destination =
   | {
@@ -142,6 +142,13 @@ export type Destination =
       state?: string;
       group?: string;
       query?: string;
+    }
+  | {
+      view: "alerts";
+      state?: string;
+      source?: string;
+      failing?: string;
+      mode?: "import";
     }
   // name opens a saved view, or its builder; vars are var-<name> segments; query is a panel to add;
   // panel, a panel's index, opens that panel alone, filling the window.

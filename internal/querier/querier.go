@@ -4,8 +4,11 @@ package querier
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"time"
 
+	"github.com/datafocal/datafocal/internal/alert"
 	"github.com/datafocal/datafocal/internal/api"
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/definitions"
@@ -19,6 +22,7 @@ import (
 	"github.com/datafocal/datafocal/internal/query/series"
 	"github.com/datafocal/datafocal/internal/query/tools"
 	"github.com/datafocal/datafocal/internal/segment"
+	"github.com/datafocal/datafocal/internal/selector"
 	"github.com/datafocal/datafocal/internal/slo"
 	"github.com/datafocal/datafocal/internal/storage"
 	"github.com/datafocal/datafocal/internal/summary"
@@ -39,6 +43,8 @@ type App interface {
 	Watch(ctx context.Context) error
 	// Caches reports what the tools' answer cache and the column chunk cache hold and have counted.
 	Caches() (answers, chunks query.CacheStats)
+	// AlertMetrics reports cumulative alert delivery attempts and failures for this process.
+	AlertMetrics() alert.Metrics
 }
 
 // Options is the corpus a querier reads and the summary it builds over it.
@@ -63,6 +69,7 @@ type Options struct {
 	// prefix (such as "<tenant>/definitions/"), layering over Definitions when both are set.
 	DefinitionsPrefix string
 	SLO               slo.Config
+	Alerts            alert.Config
 	// Extensions add tools beside the built-in ones, each given the built-in tools to
 	// answer from.
 	Extensions []func(tools.Tools) []api.ToolDef
@@ -83,6 +90,7 @@ type app struct {
 	builder  summary.Builder
 	tools    tools.Tools
 	slos     slo.Store
+	alerts   alert.Engine
 }
 
 // Open wires the graph over opts, reading its definitions now and no segment until a request
@@ -105,6 +113,15 @@ func Open(opts Options) App {
 		defs = definitions.OpenStore(opts.Store, opts.DefinitionsPrefix, opts.Definitions, opts.SLO.Limits())
 	}
 	a.slos = slo.New(defs, opts.Catalog, reader, opts.SLO)
+	var tl tools.Tools
+	a.alerts = alert.New(alert.Deps{
+		Store:   opts.Store,
+		Catalog: opts.Catalog,
+		SLOs:    a.slos,
+		Query: func(ctx context.Context, q string, w selector.Window, _ string) ([]alert.RuleSeries, error) {
+			return evalRuleQuery(ctx, tl, q, w)
+		},
+	}, opts.Alerts)
 	a.tools = tools.New(tools.Deps{
 		Catalog:   opts.Catalog,
 		Series:    series.Logged(reader),
@@ -114,7 +131,9 @@ func Open(opts Options) App {
 		Languages: lang.Registry{"logql": logql.New(), "sql": sql.New()},
 		Store:     opts.Store,
 		SLOs:      a.slos,
+		Alerts:    a.alerts,
 	})
+	tl = a.tools
 
 	// One MCP handler on both /mcp and /mcp/.
 	srv := api.NewServer(a.tools, api.Limits{MaxInFlight: opts.MaxInFlight, MemBudget: opts.RequestMemBudget})
@@ -153,7 +172,10 @@ func (a app) Refresh(ctx context.Context) error {
 			return err
 		}
 	}
-	return a.slos.Refresh(ctx)
+	if err := a.slos.Refresh(ctx); err != nil {
+		return err
+	}
+	return a.alerts.Evaluate(ctx)
 }
 
 func (a app) Watch(ctx context.Context) error {
@@ -164,6 +186,38 @@ func (a app) Caches() (answers, chunks query.CacheStats) {
 	return a.registry.AnswerCache(), a.reader.ChunkCache()
 }
 
+func (a app) AlertMetrics() alert.Metrics {
+	return a.alerts.Metrics()
+}
+
 func (a app) Tools() tools.Tools {
 	return a.tools
+}
+
+func evalRuleQuery(ctx context.Context, tl tools.Tools, q string, w selector.Window) ([]alert.RuleSeries, error) {
+	env, err := tl.Query(ctx, tools.QueryRequest{
+		Q:    q,
+		Time: selector.TimeSpec{From: w.From.UTC().Format(time.RFC3339), To: w.To.UTC().Format(time.RFC3339)},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var agg tools.AggregateResponse
+	if err := json.Unmarshal(env.Data.Result, &agg); err != nil {
+		return nil, err
+	}
+	out := make([]alert.RuleSeries, 0, len(agg.Series))
+	for _, s := range agg.Series {
+		out = append(out, alert.RuleSeries{Group: s.Key, Value: lastBinValue(s.Values)})
+	}
+	return out, nil
+}
+
+func lastBinValue(vals []*float64) *float64 {
+	for i := len(vals) - 1; i >= 0; i-- {
+		if vals[i] != nil {
+			return vals[i]
+		}
+	}
+	return nil
 }

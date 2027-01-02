@@ -48,6 +48,17 @@ export interface ConditionStatus {
   short_window?: string;
   burn_rate?: number /* float64 */;
   short_burn_rate?: number /* float64 */;
+  targets?: string[];
+  deliveries?: ConditionDelivery[];
+}
+export interface ConditionDelivery {
+  target: string;
+  kind?: string;
+  status: string;
+  last_attempt_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  consecutive_failures?: number /* int */;
 }
 export interface Detail extends Status {
   points: Point[];

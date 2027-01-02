@@ -24,6 +24,8 @@ import { Drill } from "./drill";
 import { at, button, download, exported, list, pct } from "./doc";
 import "./slos.css";
 
+export { AlertsView } from "./alerts";
+
 type Status = ListSLOsResponse["slos"][number];
 type Detail = SLOStatusResponse["slo"];
 
@@ -274,7 +276,43 @@ function targets(doc: unknown, policy: string): string {
   const names = list(at(found, ["spec", "notificationTargets"])).map(
     (t) => at(t, ["targetRef"]) ?? at(t, ["metadata", "name"]),
   );
-  return names.length ? `${names.join(", ")} (not delivered)` : "—";
+  return names.length ? names.join(", ") : "—";
+}
+
+type Cond = NonNullable<Detail["conditions"]>[number];
+
+function conditionTargetsCell(c: Cond, doc: unknown): ReactNode {
+  const ds = c.deliveries ?? [];
+  if (ds.length > 0) {
+    return ds.map((d) =>
+      createElement(
+        "div",
+        {
+          key: d.target,
+          className:
+            d.status === "failing" || d.status === "misconfigured" ? "slo-delivery-err" : "slo-sub",
+          title: d.last_error,
+        },
+        `${d.target}: ${d.status}${d.last_error ? ` (${d.last_error})` : ""}`,
+      ),
+    );
+  }
+  if ((c.targets ?? []).length > 0) {
+    return (c.targets ?? []).join(", ");
+  }
+  return targets(doc, c.policy);
+}
+
+function deliveryFailures(d: Detail): string[] {
+  const errs: string[] = [];
+  for (const c of d.conditions ?? []) {
+    for (const del of c.deliveries ?? []) {
+      if (del.status === "failing" || del.status === "misconfigured") {
+        errs.push(`${del.target} (${del.status}${del.last_error ? `: ${del.last_error}` : ""})`);
+      }
+    }
+  }
+  return [...new Set(errs)];
 }
 
 // Conditions are each alert condition's state, severity, burn and notification targets.
@@ -306,7 +344,7 @@ const ConditionTable = ({ d, doc }: { d: Detail; doc: unknown }) =>
             c.severity ?? "",
             `${rate(c.burn_rate)} · ${rate(c.short_burn_rate)}`,
             rate(c.threshold),
-            targets(doc, c.policy),
+            conditionTargetsCell(c, doc),
           ].map((v, i) => createElement("td", { key: i }, v)),
         ),
       ),
@@ -335,7 +373,14 @@ function Groups({ d, doc }: { d: Detail; doc: unknown }): ReactElement {
 function Body({ client, d, doc }: { client: ViewProps["client"]; d: Detail; doc: unknown }) {
   const [, setRange] = useTimeRange();
   const onBrush = (from: number, to: number) => setRange({ from: iso(from), to: iso(to) });
+  const failures = deliveryFailures(d);
   return [
+    failures.length > 0 &&
+      createElement(
+        "div",
+        { key: "df", role: "alert", className: "slo-delivery-banner" },
+        `Alert delivery failing: ${failures.join("; ")}`,
+      ),
     createElement(Drill, { key: "d", client, d, doc }),
     (d.conditions ?? []).length > 0 &&
       createElement(

@@ -6,6 +6,7 @@ import (
 
 	lru "github.com/hashicorp/golang-lru/v2"
 
+	"github.com/datafocal/datafocal/internal/alert"
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/query"
 	"github.com/datafocal/datafocal/internal/query/lang"
@@ -46,6 +47,8 @@ type Tools interface {
 	ExportDefinitions(ctx context.Context, req ExportDefinitionsRequest) (query.Envelope[ExportDefinitionsResponse], error)
 	ListViews(ctx context.Context, req ListViewsRequest) (query.Envelope[ListViewsResponse], error)
 	GetView(ctx context.Context, req GetViewRequest) (query.Envelope[GetViewResponse], error)
+	ListAlerts(ctx context.Context, req ListAlertsRequest) (query.Envelope[ListAlertsResponse], error)
+	TestAlertTarget(ctx context.Context, req TestAlertTargetRequest) (query.Envelope[TestAlertTargetResponse], error)
 	// Snapshot names the snapshot a call pinning none reads now.
 	Snapshot(ctx context.Context) (string, error)
 }
@@ -67,6 +70,8 @@ type Deps struct {
 	Store storage.Store
 	// SLOs are the definitions' SLOs and their counts.
 	SLOs slo.Store
+	// Alerts evaluates alert policies and standalone rules and tracks delivery health.
+	Alerts alert.Engine
 }
 
 type toolSet struct {
