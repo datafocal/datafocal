@@ -1,10 +1,11 @@
 name: release
 
-# Run by hand from main (Actions → release → Run workflow) with the version to cut, such as
-# v0.3.0, or v0.3.0-rc.1 for a prerelease. Nothing else publishes: main.yml only builds the
-# images. One run builds the UI once, then publishes from it the binaries,
-# the multi-platform images and the Helm chart, and last tags the commit and creates the
-# GitHub release, its notes generated from the merged PRs as .github/release.yml groups them.
+# Run by hand from main (Actions → release → Run workflow) by choosing a bump (patch, minor,
+# or major) or passing an explicit version override such as v0.3.0-rc.1 for a prerelease.
+# Nothing else publishes: main.yml only builds the images. One run builds the UI once, then
+# publishes from it the binaries, the multi-platform images and the Helm chart, and last tags
+# the commit and creates the GitHub release, its notes generated from the merged PRs as
+# .github/release.yml groups them.
 #
 # Images: ghcr.io/datafocal/datafocal-{collector,querier,compactor}:<version>, and :latest
 # unless a prerelease. Chart: oci://ghcr.io/datafocal/charts/datafocal, version <version>
@@ -12,9 +13,19 @@ name: release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version to release, as v1.2.3 or v1.2.3-rc.1"
+      bump:
+        description: "Release bump to derive from the latest tag (ignored when version is set)"
         required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      version:
+        description: "Optional explicit version override (e.g. v1.2.3 or v1.2.3-rc.1)"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -26,15 +37,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERSION: ${{ inputs.version }}
   REGISTRY: ghcr.io/${{ github.repository_owner }}
 
 jobs:
-  # Refuses a malformed version, one already tagged, or a run from any branch but main.
+  # Derives or validates the version, refusing a malformed one, one already tagged, or a run from any branch but main.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       chart-version: ${{ steps.version.outputs.chart-version }}
     steps:
@@ -42,15 +53,37 @@ jobs:
         with:
           fetch-depth: 0
       - id: version
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::release from main, not $GITHUB_REF"; exit 1; }
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION=$INPUT_VERSION
+          else
+            latest=$( (git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true) \
+              | sed -E 's/^v([0-9]+)\.([0-9]+)\.([0-9]+)$/\1 \2 \3/' \
+              | sort -k1,1nr -k2,2nr -k3,3nr \
+              | head -n 1 )
+            read -r major minor patch <<<"${latest:-0 0 0}"
+            case "$INPUT_BUMP" in
+              patch) VERSION="v${major}.${minor}.$((patch + 1))" ;;
+              minor) VERSION="v${major}.$((minor + 1)).0" ;;
+              major) VERSION="v$((major + 1)).0.0" ;;
+              *) echo "::error::unknown bump: $INPUT_BUMP"; exit 1 ;;
+            esac
+          fi
+          echo "Resolved release version: $VERSION"
           echo "$VERSION" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
             || { echo "::error::$VERSION is not v<major>.<minor>.<patch>[-<pre>]"; exit 1; }
           ! git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null \
             || { echo "::error::$VERSION is already tagged"; exit 1; }
           case "$VERSION" in *-*) pre=true ;; *) pre=false ;; esac
-          echo "prerelease=$pre" >>"$GITHUB_OUTPUT"
-          echo "chart-version=${VERSION#v}" >>"$GITHUB_OUTPUT"
+          {
+            echo "version=$VERSION"
+            echo "prerelease=$pre"
+            echo "chart-version=${VERSION#v}"
+          } >>"$GITHUB_OUTPUT"
 
   # The UI, built once: the querier embeds web/dist, so every binary and image takes this one.
   web:
@@ -76,9 +109,11 @@ jobs:
 
   # One archive per platform holding the collector, querier and compactor, and their checksums.
   binaries:
-    needs: web
+    needs: [prepare, web]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -144,11 +179,11 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/datafocal-${{ matrix.cmd }}
           tags: |
-            type=raw,value=${{ env.VERSION }}
+            type=raw,value=${{ needs.prepare.outputs.version }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
           labels: |
             org.opencontainers.image.title=datafocal-${{ matrix.cmd }}
-            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -170,6 +205,7 @@ jobs:
       contents: read
       packages: write
     env:
+      VERSION: ${{ needs.prepare.outputs.version }}
       CHART_VERSION: ${{ needs.prepare.outputs.chart-version }}
     steps:
       - uses: actions/checkout@v7
@@ -207,6 +243,7 @@ jobs:
       - name: create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           CHART_VERSION: ${{ needs.prepare.outputs.chart-version }}
         run: |
