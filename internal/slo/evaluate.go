@@ -203,7 +203,8 @@ func (t timeline) holds(def definitions.SLO, c definitions.Condition, at int64) 
 func (t timeline) condition(def definitions.SLO, p definitions.Policy, c definitions.Condition, at int64) ConditionStatus {
 	cs := ConditionStatus{Policy: p.Name, Name: c.Name, Severity: c.Severity, State: StateOK, Threshold: c.Threshold,
 		Lookback: spanText(c.Lookback), ShortWindow: spanText(c.Short),
-		BurnRate: t.burn(def.Target, c.Lookback, at), ShortBurnRate: t.burn(def.Target, c.Short, at)}
+		BurnRate: t.burn(def.Target, c.Lookback, at), ShortBurnRate: t.burn(def.Target, c.Short, at),
+		Targets: slices.Clone(p.Targets)}
 	if !t.holds(def, c, at) {
 		return cs
 	}

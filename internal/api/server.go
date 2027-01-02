@@ -182,6 +182,8 @@ func (s *Server) registerTools() {
 		// Both read the definitions, not the snapshot.
 		{"list_views", listViewsDoc, listViewsSchema, strict(s.tools.ListViews), NoCache},
 		{"get_view", getViewDoc, getViewSchema, strict(s.tools.GetView), NoCache},
+		{"list_alerts", listAlertsDoc, listAlertsSchema, strict(s.tools.ListAlerts), NoCache},
+		{"test_alert_target", testAlertTargetDoc, testAlertTargetSchema, strict(s.tools.TestAlertTarget), NoCache},
 		{Name: batchTool, Doc: batchDoc, Schema: batchSchema, Handler: s.batch, Caching: NoCache},
 	} {
 		s.registry.Register(td)
@@ -339,3 +341,14 @@ var listViewsSchema = inferSchema[tools.ListViewsRequest]()
 const getViewDoc = "Return one saved view: its normalized document, and the view compiled with its variables and each panel's kind, grid cell and canonical query. Calling query with a panel's query and the view's variables in vars reproduces that panel."
 
 var getViewSchema = inferSchema[tools.GetViewRequest]()
+
+const listAlertsDoc = "List evaluated SLO alert policies and standalone AlertRules alongside notification target health and delivery failures across querier replicas. Filter by state, source, target, failing_only or substring query."
+
+var listAlertsSchema = inferSchema[tools.ListAlertsRequest](
+	setEnum("state", []string{"ok", "pending", "firing", "no_data"}),
+	setEnum("source", []string{"slo", "rule"}),
+)
+
+const testAlertTargetDoc = "Resolve a named AlertNotificationTarget's secret and send a synthetic test notification, reporting HTTP status, latency and any error."
+
+var testAlertTargetSchema = inferSchema[tools.TestAlertTargetRequest]()

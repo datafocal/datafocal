@@ -338,3 +338,142 @@ func TestStoreDirectory(t *testing.T) {
 	require.NotNil(t, reloadedLog)
 	assert.Equal(t, prefix, reloadedLog["prefix"])
 }
+
+// TestAlertDefinitions verifies AlertNotificationTarget secret-safety validation, OpenSLO
+// AlertPolicy target/scope compilation, and standalone datafocal/v1 AlertRule compilation.
+func TestAlertDefinitions(t *testing.T) {
+	targetsYAML := `apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-am, displayName: Ops Alertmanager}
+spec:
+  target: alertmanager
+  url: http://alertmanager:9093
+  secretRef: am-bearer
+  repeatInterval: 2m
+---
+apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-slack}
+spec:
+  target: slack
+  secretRef: slack-ops
+---
+apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-pd}
+spec:
+  target: pagerduty
+  secretRef: pd-routing-key
+---
+apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-hook}
+spec:
+  target: webhook
+  url: https://hooks.example.com/alerts
+  secretRef: hook-auth
+  signingSecretRef: hook-hmac
+  headers: {X-Team: platform}
+---
+apiVersion: datafocal/v1
+kind: AlertRule
+metadata: {name: high-5xx, displayName: High 5xx count}
+spec:
+  query: 'sum by (service) (count_over_time({} | status >= 500 [5m]))'
+  window: 5m
+  op: gte
+  threshold: 50
+  for: 2m
+  severity: page
+  noDataState: ok
+  targets: [ops-am, ops-slack, ops-pd, ops-hook]
+  labels: {team: core}
+  annotations: {summary: "High 5xx errors"}
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata:
+  name: api-avail
+  annotations:
+    datafocal/group-by: endpoint
+    datafocal/alert-scope: per-group
+spec:
+  service: api
+  budgetingMethod: Occurrences
+  timeWindow: [{duration: 1d, isRolling: true}]
+  objectives: [{target: 0.99}]
+  indicator:
+    spec:
+      ratioMetric:
+        total: {metricSource: {type: DataFocal, spec: {query: '{service="api"}'}}}
+        good: {metricSource: {type: DataFocal, spec: {query: '{service="api"} | status < 500'}}}
+  alertPolicies:
+  - kind: AlertPolicy
+    metadata: {name: burn}
+    spec:
+      alertWhenResolved: true
+      conditions:
+      - kind: AlertCondition
+        metadata: {name: fast}
+        spec: {severity: page, condition: {kind: burnrate, op: gte, threshold: 14.4, lookbackWindow: 1h}}
+      notificationTargets:
+      - targetRef: ops-pd
+      - targetRef: ops-slack
+`
+	docs, errs := Parse([]byte(targetsYAML), nil, limits)
+	require.Empty(t, errs)
+	require.Len(t, docs, 6)
+
+	assert.Equal(t, &NotificationTarget{
+		Name: "ops-am", DisplayName: "Ops Alertmanager", Kind: TargetAlertmanager,
+		URL: "http://alertmanager:9093", SecretRef: "am-bearer", RepeatInterval: 2 * time.Minute,
+	}, docs[0].Target)
+	assert.Equal(t, &NotificationTarget{
+		Name: "ops-hook", DisplayName: "ops-hook", Kind: TargetWebhook,
+		URL: "https://hooks.example.com/alerts", SecretRef: "hook-auth", SigningSecretRef: "hook-hmac",
+		Headers: map[string]string{"X-Team": "platform"},
+	}, docs[3].Target)
+	assert.Equal(t, &AlertRule{
+		Name: "high-5xx", Title: "High 5xx count", Severity: "page",
+		Query:  `sum by (service) (count_over_time({} | status>=500 [5m]))`,
+		Window: 5 * time.Minute, Op: "gte", Threshold: 50, For: 2 * time.Minute,
+		NoDataState: NoDataOK, AlertWhenResolved: true,
+		Labels: map[string]string{"team": "core"}, Annotations: map[string]string{"summary": "High 5xx errors"},
+		Targets: []string{"ops-am", "ops-slack", "ops-pd", "ops-hook"},
+	}, docs[4].AlertRule)
+	assert.Equal(t, AlertScopePerGroup, docs[5].SLO.AlertScope)
+	assert.True(t, docs[5].SLO.Policies[0].AlertWhenResolved)
+	assert.Equal(t, []string{"ops-pd", "ops-slack"}, docs[5].SLO.Policies[0].Targets)
+
+	// Rejections: inline secrets, bad target refs, bad alert-scope, bad rule queries.
+	for _, tc := range []struct {
+		name, doc string
+		want      Error
+	}{
+		{"inline routingKey rejected", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: pagerduty, routingKey: raw-secret}\n",
+			Error{Name: "bad", Field: "spec.routingKey", Message: "inline secrets are not allowed in definitions; use secretRef instead"}},
+		{"slack inline url rejected", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: slack, url: https://hooks.slack.com/services/T/B/X, secretRef: s}\n",
+			Error{Name: "bad", Field: "spec.url", Message: "slack webhook URLs contain secrets and must be provided via secretRef"}},
+		{"url with userinfo rejected", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: alertmanager, url: 'https://user:pass@am.local'}\n",
+			Error{Name: "bad", Field: "spec.url", Message: "URL must not embed credentials; use secretRef instead"}},
+		{"authorization header rejected", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: webhook, url: https://hooks.example.com, headers: {Authorization: Bearer xyz}}\n",
+			Error{Name: "bad", Field: "spec.headers.Authorization", Message: "secret headers are not allowed in definitions; use secretRef instead"}},
+		{"secretRef path traversal rejected", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: slack, secretRef: ../etc/passwd}\n",
+			Error{Name: "bad", Field: "spec.secretRef", Message: `"../etc/passwd" is not a valid secret reference name`}},
+		{"pagerduty missing secretRef", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: pagerduty}\n",
+			Error{Name: "bad", Field: "spec.secretRef", Message: "is required for pagerduty targets"}},
+		{"alertmanager missing url", "apiVersion: openslo/v1\nkind: AlertNotificationTarget\nmetadata: {name: bad}\nspec: {target: alertmanager}\n",
+			Error{Name: "bad", Field: "spec.url", Message: "is required for alertmanager targets"}},
+		{"rule with non-metric query", "apiVersion: datafocal/v1\nkind: AlertRule\nmetadata: {name: bad}\nspec: {query: '{service=\"api\"}', window: 5m, op: gt, threshold: 1}\n",
+			Error{Name: "bad", Field: "spec.query", Message: `"{service=\"api\"}" is not a metric query`}},
+		{"rule with missing target", "apiVersion: datafocal/v1\nkind: AlertRule\nmetadata: {name: bad}\nspec: {query: 'count_over_time({service=\"api\"} [5m])', window: 5m, op: gt, threshold: 1, targets: [missing]}\n",
+			Error{Name: "bad", Field: "spec.targets[0]", Message: `names no AlertNotificationTarget "missing"`}},
+		{"invalid alert-scope annotation", "apiVersion: openslo/v1\nkind: SLO\nmetadata: {name: bad, annotations: {datafocal/alert-scope: every}}\nspec: {service: a, timeWindow: [{duration: 1d, isRolling: true}], objectives: [{target: 0.99}], indicator: {spec: {ratioMetric: {total: {metricSource: {type: DataFocal, spec: {query: '{service=\"a\"}'}}}, good: {metricSource: {type: DataFocal, spec: {query: '{service=\"a\"} | status < 500'}}}}}}}\n",
+			Error{Name: "bad", Field: "metadata.annotations.datafocal/alert-scope", Message: `"every" is not one of [overall per-group both]`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errs := Parse([]byte(tc.doc), nil, limits)
+			assert.Equal(t, []Error{tc.want}, errs)
+		})
+	}
+}

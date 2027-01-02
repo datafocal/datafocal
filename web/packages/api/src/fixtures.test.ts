@@ -23,6 +23,8 @@ import importDefinitions from "../fixtures/import_definitions.golden.json";
 import exportDefinitions from "../fixtures/export_definitions.golden.json";
 import listViews from "../fixtures/list_views.golden.json";
 import getView from "../fixtures/get_view.golden.json";
+import listAlerts from "../fixtures/list_alerts.golden.json";
+import testAlertTarget from "../fixtures/test_alert_target.golden.json";
 import type { Responses, ToolName } from "./client";
 import type { BatchResponse } from "./generated/batch";
 import type { Envelope } from "./generated/query";
@@ -52,6 +54,8 @@ const fixtures: { [T in ToolName]: Envelope<Responses[T]> } = {
   export_definitions: exportDefinitions,
   list_views: listViews,
   get_view: getView,
+  list_alerts: listAlerts,
+  test_alert_target: testAlertTarget,
 };
 
 // batch answers each call's envelope or error rather than an envelope of its own.

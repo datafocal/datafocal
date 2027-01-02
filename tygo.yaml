@@ -24,6 +24,12 @@ packages:
       selector.Predicate: selector.Predicate
     frontmatter: |
       import type * as selector from "./selector";
+  - path: github.com/datafocal/datafocal/internal/alert
+    output_path: web/packages/api/src/generated/alert.ts
+    include_files: [status.go]
+    preserve_comments: none
+    type_mappings:
+      time.Time: string
   - path: github.com/datafocal/datafocal/internal/definitions
     output_path: web/packages/api/src/generated/definitions.ts
     include_files: [view.go]
@@ -49,8 +55,12 @@ packages:
       slo.Status: slo.Status
       slo.Detail: slo.Detail
       slo.Imported: slo.Imported
+      alert.AlertStatus: alert.AlertStatus
+      alert.TargetStatus: alert.TargetStatus
+      alert.TestResult: alert.TestResult
       definitions.View: definitions.View
     frontmatter: |
+      import type * as alert from "./alert";
       import type * as definitions from "./definitions";
       import type * as selector from "./selector";
       import type * as slo from "./slo";

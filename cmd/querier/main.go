@@ -77,9 +77,11 @@ func run(ctx context.Context, cfg QuerierConfig) error {
 	app := querier.Open(querier.Options{
 		Catalog: cat, Store: store, Summary: &summaryCfg, Derived: derived, FooterReads: cfg.FooterReads,
 		MaxInFlight: cfg.MaxInFlight, RequestMemBudget: budget, MCPResultTokens: cfg.MCPResultTokens,
-		Definitions: cfg.Definitions.Dir, DefinitionsPrefix: cfg.Definitions.prefix(cfg.Tenant), SLO: cfg.SLO.Config(cfg.Retention),
+		Definitions: cfg.Definitions.Dir, DefinitionsPrefix: cfg.Definitions.prefix(cfg.Tenant),
+		SLO: cfg.SLO.Config(cfg.Retention), Alerts: cfg.Alerts.Config(cfg.Tenant),
 	})
 	publishAnswerCache(app)
+	publishAlertMetrics(app)
 
 	// In the background because the first build is thousands of serial footer reads
 	// and the listener must not wait for it.
@@ -218,6 +220,12 @@ func publishAnswerCache(app querier.App) {
 			return stat(answers)
 		}))
 	}
+}
+
+// publishAlertMetrics exposes cumulative alert delivery attempts and failures in /debug/vars.
+func publishAlertMetrics(app querier.App) {
+	expvar.Publish("alert_deliveries_total", expvar.Func(func() any { return app.AlertMetrics().Deliveries }))
+	expvar.Publish("alert_delivery_errors_total", expvar.Func(func() any { return app.AlertMetrics().DeliveryErrors }))
 }
 
 // The process's memory beside expvar's memstats: the heap the last collection left live, which

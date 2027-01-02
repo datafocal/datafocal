@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/datafocal/datafocal/internal/alert"
 	"github.com/datafocal/datafocal/internal/api"
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/compact"
@@ -103,6 +104,8 @@ func init() {
 	fixtures["export_definitions"] = toolFixture{name: "export_definitions", assert: assertExportDefinitions}
 	fixtures["list_views"] = toolFixture{name: "list_views", assert: assertListViews}
 	fixtures["get_view"] = toolFixture{name: "get_view", assert: assertGetView}
+	fixtures["list_alerts"] = toolFixture{name: "list_alerts", assert: assertListAlerts}
+	fixtures["test_alert_target"] = toolFixture{name: "test_alert_target", assert: assertTestAlertTarget}
 }
 
 // sloHarness is newHarness with the fixtures' SLOs defined, answering into h's bodies and bill.
@@ -220,6 +223,78 @@ func assertGetView(t *testing.T, h *toolHarness) any {
 		Vars: map[string]string{"endpoint": "*"}}), &query))
 	assert.Equal(t, `sum by (status) (count_over_time({service="gateway"} [1m]))`, query.Canonical)
 	assert.Equal(t, "gateway", resp.View.Panels[1].Title, "an slo panel is titled by its SLO")
+	return resp
+}
+
+var (
+	alertTargetDoc = `apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-slack, displayName: Ops Slack}
+spec:
+  target: slack
+  secretRef: ops-slack-webhook
+`
+	alertRuleDoc = `apiVersion: datafocal/v1
+kind: AlertRule
+metadata: {name: gateway-5xx, displayName: Gateway 5xx}
+spec:
+  query: 'sum(count_over_time({service="gateway"} | status >= 500 [5m]))'
+  window: 5m
+  op: gte
+  threshold: 1
+  severity: page
+  targets: [ops-slack]
+`
+)
+
+func alertHarness(t *testing.T, h *toolHarness, tool string, req any) json.RawMessage {
+	t.Helper()
+	fixed := time.Date(2026, 7, 18, 14, 10, 0, 0, time.UTC)
+	opts := querier.Options{
+		Catalog:     catalog.New(storage.NewFS(corpusDir), tenant),
+		Store:       storage.NewFS(corpusDir),
+		Definitions: definitionsDir(t, gatewaySLO, alertTargetDoc, alertRuleDoc),
+		Alerts:      alert.Config{Now: func() time.Time { return fixed }, Disabled: true},
+	}
+	if h.useSummary {
+		opts.Summary = &summary.Config{}
+	}
+	app := querier.Open(opts)
+	require.NoError(t, app.Refresh(context.Background()))
+	ts := httptest.NewServer(app.Handler())
+	t.Cleanup(ts.Close)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "e2e"}, nil).Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", DisableStandaloneSSE: true}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = session.Close() })
+	sh := &toolHarness{server: api.NewServer(app.Tools(), api.Limits{}), baseURL: ts.URL, mcp: session, useSummary: h.useSummary, bodies: map[string][]byte{}}
+	env := postTool[json.RawMessage](t, sh, tool, req)
+	if _, ok := h.bodies[tool]; !ok {
+		h.bodies[tool] = sh.bodies[tool]
+	}
+	h.billedGETs += sh.billedGETs
+	return env.Data
+}
+
+func assertListAlerts(t *testing.T, h *toolHarness) any {
+	var resp tools.ListAlertsResponse
+	require.NoError(t, json.Unmarshal(alertHarness(t, h, "list_alerts", tools.ListAlertsRequest{}), &resp))
+	require.Len(t, resp.Targets, 1)
+	assert.Equal(t, "ops-slack", resp.Targets[0].Name)
+	assert.Equal(t, alert.TargetMisconfigured, resp.Targets[0].Status)
+	assert.Equal(t, 1, resp.DeliveryErrors)
+	require.Len(t, resp.Alerts, 1)
+	assert.Equal(t, "gateway-5xx", resp.Alerts[0].Name)
+	assert.Equal(t, alert.StateFiring, resp.Alerts[0].State)
+	return resp
+}
+
+func assertTestAlertTarget(t *testing.T, h *toolHarness) any {
+	var resp tools.TestAlertTargetResponse
+	require.NoError(t, json.Unmarshal(alertHarness(t, h, "test_alert_target", tools.TestAlertTargetRequest{Target: "ops-slack"}), &resp))
+	assert.Equal(t, "ops-slack", resp.Result.Target)
+	assert.False(t, resp.Result.OK)
+	assert.Contains(t, resp.Result.Error, "DATAFOCAL_ALERT_SECRET_OPS_SLACK_WEBHOOK")
 	return resp
 }
 

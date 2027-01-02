@@ -94,6 +94,11 @@ const views: readonly (RailEntry & { id: View })[] = [
   { id: "trace", label: "Trace", icon: "M3 5h12M6 10h10M9 15h6M9 20h11" },
   { id: "resources", label: "Resources", icon: "M4 20V10M10 20V4M16 20v-7M22 20H2" },
   { id: "slos", label: "SLOs", icon: "M12 3a9 9 0 1 0 9 9h-9zM15 3.5A9 9 0 0 1 20.5 9H15z" },
+  {
+    id: "alerts",
+    label: "Alerts",
+    icon: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0",
+  },
   { id: "views", label: "Views", icon: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z" },
 ];
 
@@ -112,27 +117,50 @@ export function useTick(): number {
   return now;
 }
 
-// FiringBadge counts the firing SLOs, read again at each refresh, and links to them.
+// FiringBadge counts the firing SLOs and any alert delivery failures, read again at each refresh.
 function FiringBadge({ client }: { client: DataFocalClient }): ReactElement {
   const now = useTick();
-  const firing = useLast(
+  const status = useLast(
     useAnswer(
       String(now),
-      async () =>
-        (await client.call("list_slos", { state: "firing", limit: 1 }, { now })).data.total,
+      async () => (await client.call("list_slos", { state: "firing", limit: 1 }, { now })).data,
     ),
   );
+  const firing = status?.total;
+  const errors = status?.delivery_errors ?? 0;
   return createElement(
-    "a",
-    {
-      className: firing ? "badge firing" : "badge",
-      href: "/ui/slos/state=firing",
-      onClick: (e: { preventDefault: () => void }) => {
-        e.preventDefault();
-        navigate({ view: "slos", state: "firing" });
+    "span",
+    { className: "top-badges" },
+    errors > 0 &&
+      createElement(
+        "a",
+        {
+          className: "badge firing",
+          href: routeFor("alerts") ? "/ui/alerts/failing=1" : "/ui/slos",
+          title: "Alert notification delivery failures",
+          onClick: (e: { preventDefault: () => void }) => {
+            e.preventDefault();
+            if (routeFor("alerts")) {
+              navigate({ view: "alerts", failing: "1" });
+            } else {
+              navigate({ view: "slos" });
+            }
+          },
+        },
+        `${errors} delivery ${errors === 1 ? "error" : "errors"}`,
+      ),
+    createElement(
+      "a",
+      {
+        className: firing ? "badge firing" : "badge",
+        href: "/ui/slos/state=firing",
+        onClick: (e: { preventDefault: () => void }) => {
+          e.preventDefault();
+          navigate({ view: "slos", state: "firing" });
+        },
       },
-    },
-    `${firing ?? "…"} firing`,
+      `${firing ?? "…"} firing`,
+    ),
   );
 }
 

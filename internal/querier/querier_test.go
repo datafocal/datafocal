@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datafocal/datafocal/internal/alert"
 	"github.com/datafocal/datafocal/internal/api"
 	"github.com/datafocal/datafocal/internal/catalog"
 	"github.com/datafocal/datafocal/internal/query"
@@ -158,4 +159,75 @@ spec:
 	require.NoError(t, err)
 	require.Len(t, slos.Data.SLOs, 1)
 	assert.Equal(t, "api-avail", slos.Data.SLOs[0].Name)
+}
+
+// TestOpenAlertsDeliverAndSurfaceFailures pins end-to-end alerting through querier.Open:
+// importing an AlertNotificationTarget and AlertRule, evaluating via Refresh, delivering to
+// a webhook, and surfacing missing-secret and HTTP failures on list_alerts and list_slos.
+func TestOpenAlertsDeliverAndSurfaceFailures(t *testing.T) {
+	ctx := t.Context()
+	store := storage.NewFS(t.TempDir())
+	cat := catalog.New(store, "acme")
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "downstream down")
+	}))
+	defer hookSrv.Close()
+
+	now := time.Date(2027, 1, 2, 15, 0, 0, 0, time.UTC)
+	opts := Options{
+		Catalog: cat, Store: store, DefinitionsPrefix: "acme/definitions/",
+		Alerts: alert.Config{Tenant: "acme", Now: func() time.Time { return now }, SendRetries: 0},
+	}
+	app := Open(opts)
+
+	bundle := `apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-hook}
+spec:
+  target: webhook
+  url: ` + hookSrv.URL + `
+---
+apiVersion: openslo/v1
+kind: AlertNotificationTarget
+metadata: {name: ops-slack}
+spec:
+  target: slack
+  secretRef: missing-slack
+---
+apiVersion: datafocal/v1
+kind: AlertRule
+metadata: {name: silent-service}
+spec:
+  query: 'sum(count_over_time({service="checkout"} [5m]))'
+  window: 5m
+  op: eq
+  threshold: 0
+  noDataState: firing
+  severity: page
+  targets: [ops-hook, ops-slack]
+`
+	dryRun := false
+	_, err := app.Tools().ImportDefinitions(ctx, tools.ImportDefinitionsRequest{Content: bundle, DryRun: &dryRun})
+	require.NoError(t, err)
+	require.NoError(t, app.Refresh(ctx))
+
+	// Replica 2 sees both the HTTP 500 failure and the missing secret via list_alerts and list_slos.
+	replica := Open(opts)
+	alertsResp, err := replica.Tools().ListAlerts(ctx, tools.ListAlertsRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, alertsResp.Data.DeliveryErrors)
+	require.Len(t, alertsResp.Data.Targets, 2)
+	assert.Equal(t, alert.TargetFailing, alertsResp.Data.Targets[0].Status)
+	assert.Contains(t, alertsResp.Data.Targets[0].LastError, "HTTP 500")
+	assert.Equal(t, alert.TargetMisconfigured, alertsResp.Data.Targets[1].Status)
+	assert.True(t, alertsResp.Data.Targets[1].MissingSecret)
+	require.Len(t, alertsResp.Data.Alerts, 1)
+	assert.Equal(t, alert.StateFiring, alertsResp.Data.Alerts[0].State)
+
+	slosResp, err := replica.Tools().ListSLOs(ctx, tools.ListSLOsRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, slosResp.Data.DeliveryErrors)
+	assert.Equal(t, int64(1), app.AlertMetrics().Deliveries)
+	assert.Equal(t, int64(1), app.AlertMetrics().DeliveryErrors)
 }

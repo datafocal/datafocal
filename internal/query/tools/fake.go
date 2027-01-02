@@ -36,6 +36,8 @@ type Fake struct {
 	ExportDefinitionsFn func(req ExportDefinitionsRequest) (query.Envelope[ExportDefinitionsResponse], error)
 	ListViewsFn         func(req ListViewsRequest) (query.Envelope[ListViewsResponse], error)
 	GetViewFn           func(req GetViewRequest) (query.Envelope[GetViewResponse], error)
+	ListAlertsFn        func(req ListAlertsRequest) (query.Envelope[ListAlertsResponse], error)
+	TestAlertTargetFn   func(req TestAlertTargetRequest) (query.Envelope[TestAlertTargetResponse], error)
 	SnapshotFn          func() (string, error)
 }
 
@@ -221,6 +223,20 @@ func (f Fake) GetView(_ context.Context, req GetViewRequest) (query.Envelope[Get
 		return query.Envelope[GetViewResponse]{}, nil
 	}
 	return f.GetViewFn(req)
+}
+
+func (f Fake) ListAlerts(_ context.Context, req ListAlertsRequest) (query.Envelope[ListAlertsResponse], error) {
+	if f.ListAlertsFn == nil {
+		return query.Envelope[ListAlertsResponse]{}, nil
+	}
+	return f.ListAlertsFn(req)
+}
+
+func (f Fake) TestAlertTarget(_ context.Context, req TestAlertTargetRequest) (query.Envelope[TestAlertTargetResponse], error) {
+	if f.TestAlertTargetFn == nil {
+		return query.Envelope[TestAlertTargetResponse]{}, nil
+	}
+	return f.TestAlertTargetFn(req)
 }
 
 func (f Fake) Snapshot(context.Context) (string, error) {

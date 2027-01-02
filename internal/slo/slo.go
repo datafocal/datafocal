@@ -69,6 +69,12 @@ type Store interface {
 	Views() []definitions.View
 	// View is the named view's document, or a not-found error.
 	View(name string) (definitions.Document, error)
+	// Definitions are the compiled SLO definitions, by name.
+	Definitions() []definitions.SLO
+	// Targets are the compiled AlertNotificationTarget definitions, by name.
+	Targets() []definitions.NotificationTarget
+	// AlertRules are the compiled standalone AlertRule definitions, by name.
+	AlertRules() []definitions.AlertRule
 	Writable() bool
 	// Version is the version of the definitions loaded.
 	Version() string
@@ -477,4 +483,57 @@ func (s *store) View(name string) (definitions.Document, error) {
 		return definitions.Document{}, query.Invalidf("get_view: no view is named %q", name)
 	}
 	return s.docs[i], nil
+}
+
+func (s *store) Definitions() []definitions.SLO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]definitions.SLO, len(s.slos))
+	for i, t := range s.slos {
+		out[i] = t.def
+	}
+	return out
+}
+
+func (s *store) Targets() []definitions.NotificationTarget {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]definitions.NotificationTarget{}
+	for _, d := range s.docs {
+		if d.Target != nil {
+			seen[d.Target.Name] = *d.Target
+		}
+		if d.SLO != nil {
+			collectInlineTargets(seen, d.SLO.Policies)
+		}
+	}
+	out := make([]definitions.NotificationTarget, 0, len(seen))
+	for _, t := range seen {
+		out = append(out, t)
+	}
+	slices.SortFunc(out, func(a, b definitions.NotificationTarget) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+func collectInlineTargets(dst map[string]definitions.NotificationTarget, policies []definitions.Policy) {
+	for _, p := range policies {
+		for _, t := range p.InlineTargets {
+			if _, exists := dst[t.Name]; !exists {
+				dst[t.Name] = t
+			}
+		}
+	}
+}
+
+func (s *store) AlertRules() []definitions.AlertRule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []definitions.AlertRule
+	for _, d := range s.docs {
+		if d.AlertRule != nil {
+			out = append(out, *d.AlertRule)
+		}
+	}
+	slices.SortFunc(out, func(a, b definitions.AlertRule) int { return strings.Compare(a.Name, b.Name) })
+	return out
 }
