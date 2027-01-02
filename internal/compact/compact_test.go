@@ -372,3 +372,166 @@ func TestRunFiltersTheHourByEachInputsIDs(t *testing.T) {
 		assert.True(t, filters["req"].MayContain(req), req)
 	}
 }
+
+func publishHost(tb testing.TB, store storage.Store, cat catalog.Catalog, service, host string, at time.Time, rows int) segment.Descriptor {
+	tb.Helper()
+	b := segment.NewBuilder(segment.BuilderConfig{
+		Tenant:    "acme",
+		Stream:    segment.Stream{Service: service, Labels: map[string]string{"host": host, "node": "n-" + host, "env": "prod"}},
+		CreatedAt: at,
+	})
+	for i := range rows {
+		ts := at.Add(time.Duration(i) * time.Second)
+		require.NoError(tb, b.Append(
+			segment.LogRecord(ts, "info", "req from "+host, map[string]string{"host": host}),
+			segment.ParsedPattern{PatternID: "p-" + service, Pattern: "req from <*>"},
+		))
+	}
+	sealed := b.Seal()
+	sealed.Descriptor.Object.Key = segment.BuildSegmentKey("acme", segment.TierRaw, sealed.Descriptor)
+	body, err := sealed.Encode()
+	require.NoError(tb, err)
+	require.NoError(tb, store.Put(context.Background(), sealed.Descriptor.Object.Key, body))
+	require.NoError(tb, cat.Append(context.Background(), sealed.Descriptor))
+	return sealed.Descriptor
+}
+
+// TestRunMergesAcrossHostsAndShardsBounded verifies that segments from distinct hosts merge
+// under the host-stripped stream, split into bounded chunks when exceeding MaxMergedRows,
+// partition cleanly across Shards replicas, and only shard 0 writes a snapshot.
+func TestRunMergesAcrossHostsAndShardsBounded(t *testing.T) {
+	ctx := t.Context()
+	store := storage.NewFS(t.TempDir())
+	writer := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "ingest"})
+	const (
+		hours = 4
+		hosts = 6
+	)
+	for h := range hours {
+		base := hour.Add(time.Duration(h) * time.Hour)
+		for i := range hosts {
+			publishHost(t, store, writer, "api", fmt.Sprintf("h-%02d", i), base.Add(time.Duration(i+1)*time.Minute), 1)
+		}
+	}
+	// Closing hour so all 4 hours are complete.
+	publishHost(t, store, writer, "api", "h-00", hour.Add(hours*time.Hour+time.Minute), 1)
+
+	settled := hour.Add((hours + 2) * time.Hour)
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		snapShards []int
+	)
+	errs := make([]error, 4)
+	for shard := range 4 {
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			cat := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: fmt.Sprintf("compactor-%d", s)})
+			snap := catalog.Fake{SnapshotFn: func() error {
+				mu.Lock()
+				snapShards = append(snapShards, s)
+				mu.Unlock()
+				return nil
+			}}
+			c := NewWithConfig(cat, snap, segment.NewReader(store), store, Config{
+				Tenant:        "acme",
+				Shard:         s,
+				Shards:        4,
+				MaxMergedRows: 4,
+			})
+			errs[s] = c.Run(ctx, settled)
+		}(shard)
+	}
+	wg.Wait()
+	for s, err := range errs {
+		require.NoError(t, err, "shard %d", s)
+	}
+
+	cat := catalog.New(store, "acme")
+	v, err := cat.Version(ctx)
+	require.NoError(t, err)
+	live, err := cat.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+
+	var merged []segment.Descriptor
+	for _, d := range live {
+		if len(d.Supersedes) > 0 {
+			merged = append(merged, d)
+			assert.Equal(t, map[string]string{"env": "prod"}, d.Stream.Labels, "host and node labels stripped from merged stream")
+			assert.LessOrEqual(t, d.Rows, 4, "merged chunk respects MaxMergedRows")
+		}
+	}
+	// 4 hours × 2 chunks/hour (6 rows split into 4 + 2).
+	assert.Len(t, merged, hours*2)
+
+	// Verify zero lost or duplicate rows across all merged chunks + closing hour.
+	sb := summary.NewBuilder(cat, segment.NewReader(store), summary.Config{})
+	require.NoError(t, sb.Build(ctx))
+	var total int64
+	for _, p := range sb.Store().CountSlice("", 0, 1<<62) {
+		total += p.Lines
+	}
+	assert.Equal(t, int64(hours*hosts+1), total)
+
+	require.NotEmpty(t, snapShards)
+	for _, s := range snapShards {
+		assert.Equal(t, 0, s, "only shard 0 writes snapshots")
+	}
+}
+
+// BenchmarkCompact1000CollectorScale validates cross-host, bounded-chunk, sharded compaction
+// across 1,000 collector hosts (10 services × 100 hosts) in seconds with bounded laptop memory.
+func BenchmarkCompact1000CollectorScale(b *testing.B) {
+	ctx := b.Context()
+	const (
+		services = 10
+		hosts    = 100 // 1,000 collector hosts total
+		shards   = 4
+	)
+	seed := func(tb testing.TB) storage.Store {
+		tb.Helper()
+		store := storage.NewFS(tb.TempDir())
+		w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "ingest"})
+		for s := range services {
+			svc := fmt.Sprintf("svc-%02d", s)
+			for h := range hosts {
+				at := hour.Add(time.Duration(h%50+1) * time.Minute)
+				publishHost(tb, store, w, svc, fmt.Sprintf("host-%02d-%03d", s, h), at, 4)
+			}
+			publishHost(tb, store, w, svc, fmt.Sprintf("host-%02d-000", s), hour.Add(time.Hour+time.Minute), 1)
+		}
+		return store
+	}
+	settled := hour.Add(2 * time.Hour)
+
+	b.ReportAllocs()
+	for range b.N {
+		b.StopTimer()
+		store := seed(b)
+		b.StartTimer()
+
+		var wg sync.WaitGroup
+		errs := make([]error, shards)
+		for shard := range shards {
+			wg.Add(1)
+			go func(s int) {
+				defer wg.Done()
+				cat := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: fmt.Sprintf("compactor-%d", s)})
+				c := NewWithConfig(cat, catalog.Fake{}, segment.NewReader(store), store, Config{
+					Tenant:        "acme",
+					Shard:         s,
+					Shards:        shards,
+					MaxMergedRows: 250,
+				})
+				errs[s] = c.Run(ctx, settled)
+			}(shard)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}

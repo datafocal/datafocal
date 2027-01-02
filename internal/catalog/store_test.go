@@ -935,3 +935,91 @@ func buildBloatedCommitStore(tb testing.TB, commits, strBytes int) storage.Store
 	}
 	return store
 }
+
+// TestDayPartitionedSnapshotReusesUnchangedDaysAndSkipsExpired pins that large snapshots
+// partition entries into per-UTC-day chunks, reuse unchanged historical day chunks on
+// subsequent snapshots, and skip expired day chunks on cold load.
+func TestDayPartitionedSnapshotReusesUnchangedDaysAndSkipsExpired(t *testing.T) {
+	ctx := t.Context()
+	objects := map[string][]byte{}
+	var gets, lists int
+	store := memStore(objects, &gets, &lists)
+
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "compactor", Retention: 30 * 24 * time.Hour})
+	// 10 UTC days × 120 descriptors = 1,200 entries (> dayPartitionThreshold).
+	for d := range 10 {
+		day := now.AddDate(0, 0, -d)
+		batch := make([]segment.Descriptor, 120)
+		for i := range batch {
+			ts := day.Add(time.Duration(i) * time.Minute)
+			batch[i] = desc(fmt.Sprintf("d%02d-%03d", d, i), "api", ts, ts.Add(time.Minute))
+		}
+		require.NoError(t, w.Append(ctx, batch...))
+	}
+
+	snap := catalog.NewSnapshotter(w, catalog.SnapshotConfig{MinCommits: 1})
+	require.NoError(t, snap.Snapshot(ctx))
+	dayChunks := func() int {
+		n := 0
+		for k := range objects {
+			if strings.HasPrefix(k, "acme/catalog/snapshot/days/") {
+				n++
+			}
+		}
+		return n
+	}
+	assert.Equal(t, 10, dayChunks(), "first snapshot writes one chunk per UTC day")
+
+	// Append 1 descriptor on today's day and snapshot again: 9 older day chunks are reused.
+	require.NoError(t, w.Append(ctx, desc("today-extra", "api", now, now.Add(time.Minute))))
+	require.NoError(t, snap.Snapshot(ctx))
+	assert.Equal(t, 11, dayChunks(), "second snapshot writes only the 1 changed day chunk")
+
+	// Cold load with 4-day retention skips the 5 oldest day chunks without fetching them.
+	gets, lists = 0, 0
+	reader := catalog.NewWithRetention(store, "acme", 4*24*time.Hour)
+	v, err := reader.Version(ctx)
+	require.NoError(t, err)
+	live, err := reader.Prune(ctx, v, selector.Resolved{})
+	require.NoError(t, err)
+	assert.LessOrEqual(t, gets, 2+5, "reads pointer + manifest + at most 5 retained day chunks")
+	assert.GreaterOrEqual(t, len(live), 4*120+1)
+	assert.Less(t, len(live), 1201, "expired days are not loaded")
+}
+
+// BenchmarkCatalog1000Collectors30Days measures cold-loading a 30-day day-partitioned catalog
+// sized for 1,000 collectors after cross-host compaction (12,000 live descriptors).
+func BenchmarkCatalog1000Collectors30Days(b *testing.B) {
+	ctx := b.Context()
+	store := storage.NewFS(b.TempDir())
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	w := catalog.NewWithConfig(store, "acme", catalog.Config{Writer: "compactor", Retention: 30 * 24 * time.Hour})
+	for d := range 30 {
+		day := now.AddDate(0, 0, -d)
+		batch := make([]segment.Descriptor, 400)
+		for i := range batch {
+			ts := day.Add(time.Duration(i) * time.Minute)
+			batch[i] = desc(fmt.Sprintf("d%02d-%03d", d, i), fmt.Sprintf("svc-%02d", i%10), ts, ts.Add(time.Minute))
+		}
+		require.NoError(b, w.Append(ctx, batch...))
+	}
+	require.NoError(b, catalog.NewSnapshotter(w, catalog.SnapshotConfig{MinCommits: 1}).Snapshot(ctx))
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		cat := catalog.NewWithRetention(store, "acme", 30*24*time.Hour)
+		v, err := cat.Version(ctx)
+		if err != nil {
+			b.Fatal(err)
+		}
+		live, err := cat.Prune(ctx, v, selector.Resolved{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(live) < 11000 {
+			b.Fatalf("expected >=11000 live descriptors, got %d", len(live))
+		}
+	}
+}

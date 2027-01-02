@@ -53,6 +53,9 @@ type settings struct {
 	SnapshotMinCommits int `json:"catalog_snapshot_min_commits" envconfig:"CATALOG_SNAPSHOT_MIN_COMMITS"`
 	// CatalogGrace is how long a pinned catalog version keeps answering once newer ones are read.
 	CatalogGrace config.Duration `json:"catalog_grace" envconfig:"CATALOG_GRACE"`
+	// Shard and Shards partition compaction across multiple replicas; Shards <= 1 runs unsharded.
+	Shard  int `json:"shard" envconfig:"COMPACT_SHARD"`
+	Shards int `json:"shards" envconfig:"COMPACT_SHARDS"`
 	// MemoryLimit is the container's in bytes, 85% of which the runtime keeps under; 0 is none.
 	MemoryLimit int64 `json:"memory_limit" envconfig:"MEMORY_LIMIT"`
 }
@@ -80,13 +83,19 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
-	cat := catalog.NewWithConfig(store, cfg.Tenant, catalog.Config{Retention: time.Duration(cfg.Retention), Grace: time.Duration(cfg.CatalogGrace), Writer: "compactor"})
+	writer := "compactor"
+	if cfg.Shards > 1 {
+		writer = fmt.Sprintf("compactor-%d", cfg.Shard)
+	}
+	cat := catalog.NewWithConfig(store, cfg.Tenant, catalog.Config{Retention: time.Duration(cfg.Retention), Grace: time.Duration(cfg.CatalogGrace), Writer: writer})
 	snapshotter := catalog.NewSnapshotter(cat, catalog.SnapshotConfig{MinCommits: cfg.SnapshotMinCommits})
 	c := compact.NewWithConfig(cat, snapshotter, segment.NewReader(store), store, compact.Config{
 		Tenant:   cfg.Tenant,
 		Lookback: time.Duration(cfg.Lookback),
 		Window:   time.Duration(cfg.Window),
 		Summary:  summary.Config{BinWidth: time.Duration(cfg.Summary.BinWidth), SketchColumns: cfg.Summary.SketchColumns},
+		Shard:    cfg.Shard,
+		Shards:   cfg.Shards,
 	})
 	loop(ctx, c.Run, time.Duration(cfg.Interval), time.Duration(cfg.Settle))
 	return nil
@@ -128,8 +137,13 @@ func loadConfig(args []string) (settings, error) {
 	flags.Var(&cfg.Settle, "settle", "how long a segment must exist before a pass merges it, such as 15m")
 	flags.Var(&cfg.Lookback, "lookback", "how far before settle a pass looks for hours to merge; 0 looks at every hour")
 	flags.Var(&cfg.Window, "window", "span of an incomplete hour a pass merges, dividing an hour, such as 5m; 0 merges only whole hours")
+	flags.IntVar(&cfg.Shard, "shard", 0, "this compactor's shard index in [0, shards)")
+	flags.IntVar(&cfg.Shards, "shards", 1, "total number of compactor shards; 1 runs unsharded")
 	if err := config.Load(&cfg, defaultConfigPath, flags, args); err != nil {
 		return settings{}, err
+	}
+	if cfg.Shards < 1 || cfg.Shard < 0 || cfg.Shard >= cfg.Shards {
+		return settings{}, fmt.Errorf("compactor: invalid shard %d of %d", cfg.Shard, cfg.Shards)
 	}
 	if w := time.Duration(cfg.Window); w < 0 || w > 0 && time.Hour%w != 0 {
 		return settings{}, fmt.Errorf("compactor: window %s does not divide an hour", w)

@@ -23,9 +23,17 @@ func TestLoadConfig(t *testing.T) {
 	require.NoError(t, err)
 	want := settings{Tenant: "local", Store: config.Store{Root: "/flag"}, Interval: config.Duration(time.Minute),
 		Settle: config.Duration(30 * time.Second), Window: config.Duration(5 * time.Minute),
-		CatalogGrace: config.Duration(15 * time.Minute)}
+		CatalogGrace: config.Duration(15 * time.Minute), Shards: 1}
 	want.Summary.SketchColumns = []string{"duration_ms", "trace_id"}
 	assert.Equal(t, want, cfg)
+
+	sharded, err := loadConfig([]string{"--shard", "1", "--shards", "4"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, sharded.Shard)
+	assert.Equal(t, 4, sharded.Shards)
+
+	_, err = loadConfig([]string{"--shard", "4", "--shards", "4"})
+	assert.ErrorContains(t, err, "shard")
 
 	_, err = loadConfig([]string{"--window", "7m"})
 	assert.ErrorContains(t, err, "does not divide an hour")

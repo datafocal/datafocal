@@ -3,6 +3,8 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,11 @@ import (
 	"github.com/datafocal/datafocal/internal/storage"
 )
 
+// dayPartitionThreshold is the entry count past which a snapshot partitions Entries into
+// content-addressed per-UTC-day chunks so unchanged historical days are not rewritten and
+// cold loads fetch days in parallel while skipping expired ones.
+const dayPartitionThreshold = 1000
+
 var zstdEncoder, _ = zstd.NewWriter(nil)
 
 // Snapshotter folds catalog commits into snapshots, so a cold load reads one snapshot and
@@ -30,14 +37,16 @@ type Snapshotter interface {
 }
 
 // snapshot is a snapshot's body, as the catalog's same-named fields; Base, Floor and Descriptors are v2's.
+// Large snapshots store Entries in content-addressed per-day chunks referenced by Days.
 type snapshot struct {
-	Seq     int            `json:"seq"`
-	Entries []entry        `json:"entries,omitempty"`
-	Counts  map[string]int `json:"counts,omitempty"`
-	Floors  map[string]int `json:"floors,omitempty"`
-	Writers []string       `json:"writers,omitempty"`
-	V1      string         `json:"v1,omitempty"`
-	Bucket  string         `json:"bucket,omitempty"`
+	Seq     int               `json:"seq"`
+	Entries []entry           `json:"entries,omitempty"`
+	Days    map[string]string `json:"days,omitempty"`
+	Counts  map[string]int    `json:"counts,omitempty"`
+	Floors  map[string]int    `json:"floors,omitempty"`
+	Writers []string          `json:"writers,omitempty"`
+	V1      string            `json:"v1,omitempty"`
+	Bucket  string            `json:"bucket,omitempty"`
 
 	Base        int                  `json:"base,omitempty"`
 	Floor       int                  `json:"floor,omitempty"`
@@ -52,6 +61,7 @@ type snapshotMeta struct {
 	bucket  string
 	writers []string
 	commits int
+	days    map[string]string
 }
 
 func metaOf(key string, snap snapshot) snapshotMeta {
@@ -61,6 +71,7 @@ func metaOf(key string, snap snapshot) snapshotMeta {
 		bucket:  snap.Bucket,
 		writers: slices.Clone(snap.Writers),
 		commits: sum(maps.Values(snap.Counts)),
+		days:    maps.Clone(snap.Days),
 	}
 }
 
@@ -96,6 +107,15 @@ func (s *snapshotter) Snapshot(ctx context.Context) error {
 		return nil
 	}
 	snap.Seq = newest.seq + 1
+	if len(snap.Entries) > dayPartitionThreshold {
+		days, err := s.writeDayChunks(ctx, snap.Entries, newest.days)
+		if err != nil {
+			return err
+		}
+		if len(days) > 0 {
+			snap.Days, snap.Entries = days, nil
+		}
+	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return fmt.Errorf("catalog: marshal snapshot: %w", err)
@@ -110,6 +130,41 @@ func (s *snapshotter) Snapshot(ctx context.Context) error {
 	}
 	s.cat.setSnapMeta(metaOf(key, snap))
 	return nil
+}
+
+// writeDayChunks partitions entries by UTC day into content-addressed chunks, skipping any
+// day whose chunk key matches prev so historical days are not rewritten.
+func (s *snapshotter) writeDayChunks(ctx context.Context, entries []entry, prev map[string]string) (map[string]string, error) {
+	byDay := map[string][]entry{}
+	for _, e := range entries {
+		day := "0000-00-00"
+		if !e.D.TimeRange.Max.IsZero() {
+			day = e.D.TimeRange.Max.UTC().Format("2006-01-02")
+		}
+		byDay[day] = append(byDay[day], e)
+	}
+	if len(byDay) <= 1 {
+		return nil, nil
+	}
+	days := make(map[string]string, len(byDay))
+	for _, day := range slices.Sorted(maps.Keys(byDay)) {
+		raw, err := json.Marshal(byDay[day])
+		if err != nil {
+			return nil, fmt.Errorf("catalog: marshal snapshot day %s: %w", day, err)
+		}
+		sum := sha256.Sum256(raw)
+		key := fmt.Sprintf("%s%s/%s.json.zst", s.cat.dayPrefix, day, hex.EncodeToString(sum[:8]))
+		days[day] = key
+		if prev[day] == key {
+			continue
+		}
+		body := zstdEncoder.EncodeAll(raw, nil)
+		err = storage.Retry(ctx, func() error { return s.cat.store.PutIfAbsent(ctx, key, body) })
+		if err != nil && !errors.Is(err, storage.ErrExists) {
+			return nil, fmt.Errorf("catalog: put snapshot day %s: %w", day, err)
+		}
+	}
+	return days, nil
 }
 
 // newestMeta returns the newest snapshot's header, reading the full snapshot only when the
