@@ -187,7 +187,7 @@ func (e *engine) evaluateAll(
 	targetMap, targetHealth := e.initTargetHealth(targets, prior.Targets)
 
 	var evaluated []evaluatedAlert
-	evaluated = append(evaluated, evaluateSLOs(sloDefs, sloStatuses)...)
+	evaluated = append(evaluated, evaluateSLOs(sloDefs, sloStatuses, now.Truncate(time.Minute), priorAlerts)...)
 	evaluated = append(evaluated, e.evaluateRules(ctx, rules, v, now, priorAlerts)...)
 
 	cycle := &deliveryCycle{
@@ -195,7 +195,7 @@ func (e *engine) evaluateAll(
 		prior:        priorAlerts,
 		targetMap:    targetMap,
 		targetHealth: targetHealth,
-		groupCounts:  countFiringBatches(evaluated),
+		batchGroups:  collectFiringBatches(evaluated),
 		batchSent:    map[string]TargetDelivery{},
 	}
 	alerts := e.deliverAll(ctx, evaluated, cycle)
@@ -292,7 +292,7 @@ type evaluatedAlert struct {
 	batchKey          string
 }
 
-func evaluateSLOs(defs []definitions.SLO, statuses []slo.Status) []evaluatedAlert {
+func evaluateSLOs(defs []definitions.SLO, statuses []slo.Status, at time.Time, prior map[string]AlertStatus) []evaluatedAlert {
 	byName := map[string]slo.Status{}
 	for _, st := range statuses {
 		byName[st.Name] = st
@@ -303,12 +303,19 @@ func evaluateSLOs(defs []definitions.SLO, statuses []slo.Status) []evaluatedAler
 		if !ok || def.Unbound {
 			continue
 		}
-		out = append(out, evaluateOneSLO(def, st)...)
+		out = append(out, evaluateOneSLO(def, st, at, prior)...)
 	}
 	return out
 }
 
-func evaluateOneSLO(def definitions.SLO, st slo.Status) []evaluatedAlert {
+type sloPolicyCtx struct {
+	def   definitions.SLO
+	p     definitions.Policy
+	at    time.Time
+	prior map[string]AlertStatus
+}
+
+func evaluateOneSLO(def definitions.SLO, st slo.Status, at time.Time, prior map[string]AlertStatus) []evaluatedAlert {
 	scope := cmp.Or(def.AlertScope, definitions.AlertScopeOverall)
 	top := topBurningGroups(st.Groups)
 	var out []evaluatedAlert
@@ -316,86 +323,136 @@ func evaluateOneSLO(def definitions.SLO, st slo.Status) []evaluatedAlert {
 		if len(p.Targets) == 0 {
 			continue
 		}
+		pctx := sloPolicyCtx{def: def, p: p, at: at, prior: prior}
 		overallFiring := map[string]bool{}
 		if scope == definitions.AlertScopeOverall || scope == definitions.AlertScopeBoth {
-			for _, ev := range policyAlerts(def, p, st, "", top) {
+			for _, ev := range pctx.alertsFor(st, "", top) {
 				overallFiring[ev.alert.Condition] = ev.alert.State == StateFiring
 				out = append(out, ev)
 			}
 		}
 		if scope == definitions.AlertScopePerGroup || scope == definitions.AlertScopeBoth {
-			out = append(out, groupedPolicyAlerts(def, p, st, scope, overallFiring)...)
+			out = append(out, pctx.groupedAlerts(st, scope, overallFiring)...)
 		}
 	}
 	return out
 }
 
-func groupedPolicyAlerts(def definitions.SLO, p definitions.Policy, st slo.Status, scope string, overallFiring map[string]bool) []evaluatedAlert {
+func (c sloPolicyCtx) groupedAlerts(st slo.Status, scope string, overallFiring map[string]bool) []evaluatedAlert {
 	var out []evaluatedAlert
+	seen := map[string]bool{}
 	for _, g := range st.Groups {
 		if g.Group == "" || g.Group == untrackedGroup {
 			continue
 		}
-		for _, ev := range policyAlerts(def, p, g, g.Group, nil) {
+		for _, ev := range c.alertsFor(g, g.Group, nil) {
 			if scope == definitions.AlertScopeBoth && overallFiring[ev.alert.Condition] {
 				continue
 			}
-			ev.batchKey = def.Name + "\x00" + p.Name + "\x00" + ev.alert.Condition
+			seen[ev.alert.Fingerprint] = true
+			ev.batchKey = c.def.Name + "\x00" + c.p.Name + "\x00" + ev.alert.Condition
 			out = append(out, ev)
 		}
+	}
+	return append(out, c.vanishedGroupAlerts(scope, overallFiring, seen)...)
+}
+
+func (c sloPolicyCtx) vanishedGroupAlerts(scope string, overallFiring, seen map[string]bool) []evaluatedAlert {
+	var out []evaluatedAlert
+	for _, prev := range sortedPrior(c.prior) {
+		if prev.Source != SourceSLO || prev.Name != c.def.Name || prev.Policy != c.p.Name || prev.Group == "" || seen[prev.Fingerprint] || prev.State != StateFiring {
+			continue
+		}
+		if scope == definitions.AlertScopeBoth && overallFiring[prev.Condition] {
+			continue
+		}
+		resolved := prev
+		resolved.State = StateOK
+		resolved.Since = nil
+		resolved.Deliveries = nil
+		resolved.Targets = slices.Clone(c.p.Targets)
+		out = append(out, evaluatedAlert{alert: resolved, alertWhenResolved: c.p.AlertWhenResolved})
 	}
 	return out
 }
 
-func policyAlerts(def definitions.SLO, p definitions.Policy, st slo.Status, group string, top []GroupBurn) []evaluatedAlert {
+func (c sloPolicyCtx) alertsFor(st slo.Status, group string, top []GroupBurn) []evaluatedAlert {
 	var out []evaluatedAlert
 	anyFiring := false
-	for _, c := range st.Conditions {
-		if c.Policy != p.Name {
+	for _, cond := range st.Conditions {
+		if cond.Policy != c.p.Name {
 			continue
 		}
-		anyFiring = anyFiring || c.State == slo.StateFiring
+		anyFiring = anyFiring || cond.State == slo.StateFiring
 		out = append(out, evaluatedAlert{
 			alert: AlertStatus{
-				Fingerprint: fingerprint(SourceSLO, def.Name, p.Name, c.Name, group),
+				Fingerprint: fingerprint(SourceSLO, c.def.Name, c.p.Name, cond.Name, group),
 				Source:      SourceSLO,
-				Name:        def.Name,
-				Policy:      p.Name,
-				Condition:   c.Name,
-				Service:     def.Service,
+				Name:        c.def.Name,
+				Policy:      c.p.Name,
+				Condition:   cond.Name,
+				Service:     c.def.Service,
 				Group:       group,
-				Severity:    c.Severity,
-				State:       c.State,
-				Since:       c.Since,
-				Value:       c.BurnRate,
-				Threshold:   c.Threshold,
-				Op:          "gte",
+				Severity:    cond.Severity,
+				State:       cond.State,
+				Since:       cond.Since,
+				Value:       cond.BurnRate,
+				Threshold:   cond.Threshold,
+				Op:          conditionOp(c.p.Conditions, cond.Name),
 				TopGroups:   top,
-				Targets:     slices.Clone(p.Targets),
+				Targets:     slices.Clone(c.p.Targets),
 			},
-			alertWhenResolved: p.AlertWhenResolved,
+			alertWhenResolved: c.p.AlertWhenResolved,
 		})
 	}
-	if p.AlertWhenNoData && st.State == slo.StateFiring && !anyFiring {
-		out = append(out, evaluatedAlert{
-			alert: AlertStatus{
-				Fingerprint: fingerprint(SourceSLO, def.Name, p.Name, "no_data", group),
-				Source:      SourceSLO,
-				Name:        def.Name,
-				Policy:      p.Name,
-				Condition:   "no_data",
-				Service:     def.Service,
-				Group:       group,
-				Severity:    "warning",
-				State:       StateFiring,
-				Summary:     fmt.Sprintf("SLO %s has no data", def.Name),
-				TopGroups:   top,
-				Targets:     slices.Clone(p.Targets),
-			},
-			alertWhenResolved: p.AlertWhenResolved,
-		})
+	if ev, ok := c.noDataAlert(st, group, top, anyFiring); ok {
+		out = append(out, ev)
 	}
 	return out
+}
+
+func (c sloPolicyCtx) noDataAlert(st slo.Status, group string, top []GroupBurn, anyFiring bool) (evaluatedAlert, bool) {
+	if !c.p.AlertWhenNoData {
+		return evaluatedAlert{}, false
+	}
+	fp := fingerprint(SourceSLO, c.def.Name, c.p.Name, StateNoData, group)
+	prev := c.prior[fp]
+	firingNoData := st.State == slo.StateFiring && !anyFiring
+	if !firingNoData && prev.State != StateFiring {
+		return evaluatedAlert{}, false
+	}
+	a := AlertStatus{
+		Fingerprint: fp,
+		Source:      SourceSLO,
+		Name:        c.def.Name,
+		Policy:      c.p.Name,
+		Condition:   StateNoData,
+		Service:     c.def.Service,
+		Group:       group,
+		Severity:    "warning",
+		State:       StateOK,
+		Summary:     fmt.Sprintf("SLO %s has no data", c.def.Name),
+		TopGroups:   top,
+		Targets:     slices.Clone(c.p.Targets),
+	}
+	if firingNoData {
+		since := c.at
+		if prev.State == StateFiring && prev.Since != nil {
+			since = *prev.Since
+		}
+		a.State = StateFiring
+		a.Since = &since
+	}
+	return evaluatedAlert{alert: a, alertWhenResolved: c.p.AlertWhenResolved}, true
+}
+
+func conditionOp(conds []definitions.Condition, name string) string {
+	for _, c := range conds {
+		if c.Name == name && c.Op != "" {
+			return c.Op
+		}
+	}
+	return "gte"
 }
 
 func topBurningGroups(groups []slo.Status) []GroupBurn {
@@ -409,16 +466,7 @@ func topBurningGroups(groups []slo.Status) []GroupBurn {
 		}
 		candidates = append(candidates, GroupBurn{Group: g.Group, State: g.State, BurnRate: g.BurnRate1h})
 	}
-	slices.SortFunc(candidates, func(a, b GroupBurn) int {
-		av, bv := -1.0, -1.0
-		if a.BurnRate != nil {
-			av = *a.BurnRate
-		}
-		if b.BurnRate != nil {
-			bv = *b.BurnRate
-		}
-		return cmp.Or(cmp.Compare(bv, av), strings.Compare(a.Group, b.Group))
-	})
+	slices.SortFunc(candidates, compareGroupBurn)
 	if len(candidates) > maxTopGroups {
 		candidates = candidates[:maxTopGroups]
 	}
@@ -450,14 +498,28 @@ func (e *engine) evaluateRules(
 }
 
 func evalRuleSeries(r definitions.AlertRule, series []RuleSeries, at time.Time, prior map[string]AlertStatus) []evaluatedAlert {
-	if len(series) == 0 {
-		fp := fingerprint(SourceRule, r.Name, "")
-		return []evaluatedAlert{buildRuleAlert(r, fp, "", nil, at, prior[fp])}
-	}
-	out := make([]evaluatedAlert, 0, len(series))
+	var out []evaluatedAlert
+	seen := map[string]bool{}
 	for _, s := range series {
 		fp := fingerprint(SourceRule, r.Name, s.Group)
+		seen[fp] = true
 		out = append(out, buildRuleAlert(r, fp, s.Group, s.Value, at, prior[fp]))
+	}
+	// Evaluate previously active groups that disappeared from the query result so they resolve
+	// (or remain firing if noDataState is firing).
+	for _, prev := range sortedPrior(prior) {
+		if prev.Source != SourceRule || prev.Name != r.Name || seen[prev.Fingerprint] {
+			continue
+		}
+		if prev.State != StateFiring && prev.State != StatePending {
+			continue
+		}
+		seen[prev.Fingerprint] = true
+		out = append(out, buildRuleAlert(r, prev.Fingerprint, prev.Group, nil, at, prev))
+	}
+	if len(out) == 0 {
+		fp := fingerprint(SourceRule, r.Name, "")
+		out = append(out, buildRuleAlert(r, fp, "", nil, at, prior[fp]))
 	}
 	return out
 }
@@ -527,7 +589,7 @@ type deliveryCycle struct {
 	prior        map[string]AlertStatus
 	targetMap    map[string]definitions.NotificationTarget
 	targetHealth map[string]*TargetStatus
-	groupCounts  map[string]int
+	batchGroups  map[string][]GroupBurn
 	batchSent    map[string]TargetDelivery
 }
 
@@ -574,12 +636,12 @@ func (e *engine) deliverTarget(
 	}
 
 	// Collapse multi-group per-group fires on non-Alertmanager targets into one summary send.
-	if ev.batchKey != "" && t.Kind != definitions.TargetAlertmanager && plan.event == eventFiring && c.groupCounts[ev.batchKey] > 1 {
+	if ev.batchKey != "" && t.Kind != definitions.TargetAlertmanager && plan.event == eventFiring && len(c.batchGroups[ev.batchKey]) > 1 {
 		bKey := ev.batchKey + "\x00" + tName
 		if cached, done := c.batchSent[bKey]; done {
 			return cached
 		}
-		td := e.executeDelivery(ctx, batchAlert(ev.alert, c.groupCounts[ev.batchKey]), t, plan, prevTD, c)
+		td := e.executeDelivery(ctx, batchAlert(ev.alert, c.batchGroups[ev.batchKey]), t, plan, prevTD, c)
 		c.batchSent[bKey] = td
 		return td
 	}
@@ -785,19 +847,62 @@ func carryDelivery(prev TargetDelivery, t definitions.NotificationTarget) Target
 	return prev
 }
 
-func countFiringBatches(evaluated []evaluatedAlert) map[string]int {
-	counts := map[string]int{}
+func collectFiringBatches(evaluated []evaluatedAlert) map[string][]GroupBurn {
+	batches := map[string][]GroupBurn{}
 	for _, ev := range evaluated {
 		if ev.batchKey != "" && ev.alert.State == StateFiring {
-			counts[ev.batchKey]++
+			batches[ev.batchKey] = append(batches[ev.batchKey], GroupBurn{
+				Group:    ev.alert.Group,
+				State:    ev.alert.State,
+				BurnRate: ev.alert.Value,
+			})
 		}
 	}
-	return counts
+	for k, groups := range batches {
+		slices.SortFunc(groups, compareGroupBurn)
+		batches[k] = groups
+	}
+	return batches
 }
 
-func batchAlert(a AlertStatus, n int) AlertStatus {
-	a.Summary = fmt.Sprintf("%s: %d groups firing (including %s)", alertTitle(AlertStatus{Name: a.Name, Condition: a.Condition}), n, a.Group)
+func compareGroupBurn(a, b GroupBurn) int {
+	av, bv := -1.0, -1.0
+	if a.BurnRate != nil {
+		av = *a.BurnRate
+	}
+	if b.BurnRate != nil {
+		bv = *b.BurnRate
+	}
+	return cmp.Or(cmp.Compare(bv, av), strings.Compare(a.Group, b.Group))
+}
+
+func batchAlert(a AlertStatus, groups []GroupBurn) AlertStatus {
+	top := groups
+	if len(top) > maxTopGroups {
+		top = top[:maxTopGroups]
+	}
+	parts := make([]string, 0, len(top))
+	for _, g := range top {
+		if g.BurnRate != nil {
+			parts = append(parts, fmt.Sprintf("%s (%.1f×)", g.Group, *g.BurnRate))
+		} else {
+			parts = append(parts, g.Group)
+		}
+	}
+	a.Fingerprint = fingerprint(SourceSLO, a.Name, a.Policy, a.Condition, "batch")
+	a.Group = ""
+	a.TopGroups = slices.Clone(top)
+	a.Summary = fmt.Sprintf("%s: %d groups firing — %s", alertTitle(AlertStatus{Name: a.Name, Condition: a.Condition}), len(groups), strings.Join(parts, ", "))
 	return a
+}
+
+func sortedPrior(prior map[string]AlertStatus) []AlertStatus {
+	out := make([]AlertStatus, 0, len(prior))
+	for _, a := range prior {
+		out = append(out, a)
+	}
+	slices.SortFunc(out, func(a, b AlertStatus) int { return strings.Compare(a.Fingerprint, b.Fingerprint) })
+	return out
 }
 
 func hasTargetedPolicy(defs []definitions.SLO) bool {

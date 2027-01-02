@@ -415,20 +415,138 @@ func TestSLOGroupScopesAndStormBatching(t *testing.T) {
 
 	mu.Lock()
 	var amCount, hookCount int
+	var batchHookBody map[string]any
 	for _, r := range *reqs {
 		switch r.path {
 		case "/am/api/v2/alerts":
 			amCount++
 		case "/hook":
 			hookCount++
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(r.body, &body))
+			if body["name"] == "per-grp" {
+				batchHookBody = body
+			}
 		}
 	}
 	mu.Unlock()
 
 	// Alertmanager gets both per-group alerts individually (2); webhook batches the 2 per-group
-	// fires into 1 summary + gets 1 inhibited overall alert for both-inhibit (2 total, not 4).
+	// fires into 1 summary listing all firing groups + gets 1 inhibited overall alert for both-inhibit.
 	assert.Equal(t, 2, amCount)
 	assert.Equal(t, 2, hookCount)
+	require.NotNil(t, batchHookBody)
+	assert.Contains(t, batchHookBody["summary"], "2 groups firing — /a (20.0×), /b (18.0×)")
+	topGroups := batchHookBody["top_groups"].([]any)
+	require.Len(t, topGroups, 2)
+	assert.Equal(t, "/a", topGroups[0].(map[string]any)["group"])
+	assert.Equal(t, "/b", topGroups[1].(map[string]any)["group"])
+}
+
+func TestGroupedRuleResolvesWhenGroupDisappears(t *testing.T) {
+	var code atomic.Int32
+	code.Store(http.StatusOK)
+	srv, reqs, mu := newCaptureServer(t, &code)
+
+	now := time.Date(2027, 1, 2, 14, 0, 0, 0, time.UTC)
+	curTime := now
+	series := []RuleSeries{
+		{Group: "checkout", Value: ptr(80.0)},
+		{Group: "api", Value: ptr(5.0)},
+	}
+
+	eng := New(Deps{
+		Store:   storage.NewFS(t.TempDir()),
+		Catalog: catalog.Fake{VersionFn: func() (catalog.Version, error) { return "v1", nil }},
+		SLOs: &fakeSLOStore{
+			targets: []definitions.NotificationTarget{{Name: "hook", Kind: definitions.TargetWebhook, URL: srv.URL}},
+			rules: []definitions.AlertRule{{
+				Name: "svc-5xx", Severity: "page", Query: `sum by (service) (count_over_time({} | status >= 500 [5m]))`,
+				Window: 5 * time.Minute, Op: "gte", Threshold: 50,
+				NoDataState: definitions.NoDataOK, AlertWhenResolved: true, Targets: []string{"hook"},
+			}},
+		},
+		Query: func(context.Context, string, selector.Window, string) ([]RuleSeries, error) {
+			return series, nil
+		},
+	}, Config{Tenant: "acme", Now: func() time.Time { return curTime }, SendRetries: 0})
+
+	// t=0: checkout fires, api is ok.
+	require.NoError(t, eng.Evaluate(t.Context()))
+	mu.Lock()
+	require.Len(t, *reqs, 1)
+	mu.Unlock()
+
+	// t=2m: checkout stops emitting errors and disappears from query results -> must resolve.
+	series = []RuleSeries{{Group: "api", Value: ptr(2.0)}}
+	curTime = now.Add(2 * time.Minute)
+	require.NoError(t, eng.Evaluate(t.Context()))
+
+	mu.Lock()
+	require.Len(t, *reqs, 2)
+	var resolvedBody map[string]any
+	require.NoError(t, json.Unmarshal((*reqs)[1].body, &resolvedBody))
+	mu.Unlock()
+	assert.Equal(t, "resolved", resolvedBody["status"])
+	assert.Equal(t, "checkout", resolvedBody["group"])
+}
+
+func TestSLONoDataPinsSinceAndResolves(t *testing.T) {
+	var code atomic.Int32
+	code.Store(http.StatusOK)
+	srv, reqs, mu := newCaptureServer(t, &code)
+
+	now := time.Date(2027, 1, 2, 16, 0, 0, 0, time.UTC)
+	curTime := now
+	sloStore := &fakeSLOStore{
+		targets: []definitions.NotificationTarget{{Name: "hook", Kind: definitions.TargetWebhook, URL: srv.URL}},
+		defs: []definitions.SLO{{
+			Name: "heartbeat", Service: "worker", AlertScope: definitions.AlertScopeOverall,
+			Policies: []definitions.Policy{{
+				Name: "nodata", AlertWhenNoData: true, AlertWhenResolved: true, Targets: []string{"hook"},
+				Conditions: []definitions.Condition{{Name: "burn", Severity: "page", Op: "gt", Threshold: 10}},
+			}},
+		}},
+		statuses: []slo.Status{{
+			Name: "heartbeat", Service: "worker", State: slo.StateFiring,
+			Conditions: []slo.ConditionStatus{{Policy: "nodata", Name: "burn", Severity: "page", State: slo.StateOK, Threshold: 10}},
+		}},
+	}
+
+	eng := New(Deps{
+		Store:   storage.NewFS(t.TempDir()),
+		Catalog: catalog.Fake{VersionFn: func() (catalog.Version, error) { return "v1", nil }},
+		SLOs:    sloStore,
+	}, Config{Tenant: "acme", Now: func() time.Time { return curTime }, SendRetries: 0})
+
+	// t=0: fires once with pinned Since=t0; non-gte Op ("gt") is preserved on normal condition.
+	require.NoError(t, eng.Evaluate(t.Context()))
+	snap, err := eng.Status(t.Context())
+	require.NoError(t, err)
+	require.Len(t, snap.Alerts, 2)
+	assert.Equal(t, "no_data", snap.Alerts[0].Condition)
+	require.NotNil(t, snap.Alerts[0].Since)
+	assert.Equal(t, now, *snap.Alerts[0].Since)
+	assert.Equal(t, "gt", snap.Alerts[1].Op)
+
+	// t=2m: still no_data -> must keep the same Since and NOT re-fire.
+	curTime = now.Add(2 * time.Minute)
+	require.NoError(t, eng.Evaluate(t.Context()))
+	mu.Lock()
+	assert.Len(t, *reqs, 1, "no_data must not re-fire every minute")
+	mu.Unlock()
+
+	// t=4m: data returns -> emits resolved notification once.
+	sloStore.statuses[0].State = slo.StateOK
+	curTime = now.Add(4 * time.Minute)
+	require.NoError(t, eng.Evaluate(t.Context()))
+	mu.Lock()
+	require.Len(t, *reqs, 2)
+	var resolvedBody map[string]any
+	require.NoError(t, json.Unmarshal((*reqs)[1].body, &resolvedBody))
+	mu.Unlock()
+	assert.Equal(t, "resolved", resolvedBody["status"])
+	assert.Equal(t, "no_data", resolvedBody["condition"])
 }
 
 func TestTestTarget(t *testing.T) {
